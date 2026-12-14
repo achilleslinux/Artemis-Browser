@@ -1,0 +1,36 @@
+/* Glisse owns the material; Artemis owns geometry, input and window dragging. */
+.glisse-surface {
+  isolation: isolate;
+  position: relative;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: 0 5px 18px var(--crystal-shadow) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.glisse-surface.new-tab { position: absolute; }
+.glisse-surface::before { display: none; }
+.glisse-mount {
+  position: absolute !important;
+  inset: 0;
+  z-index: -1 !important;
+  border-radius: inherit;
+  pointer-events: none !important;
+  -webkit-app-region: no-drag;
+}
+.glisse-mount * { pointer-events: none !important; -webkit-app-region: no-drag; }
+.glisse-mount .artemis-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  --lg-glass: rgba(var(--crystal-tint), var(--glass-opacity));
+  --lg-blur: 3px;
+  --lg-refraction: .6;
+  --lg-rim-saturation: 1;
+  --lg-foreground: var(--crystal-ink);
+  --lg-edge: transparent;
+}
+.tab:not(.active) .artemis-glass { opacity: .55; }
+.glisse-surface:focus-within { box-shadow: 0 5px 20px var(--crystal-shadow) !important; }
+.glisse-surface:has(input:focus-visible) { outline: 1px solid var(--crystal-line); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .artemis-glass { --lg-refraction: 0; } }

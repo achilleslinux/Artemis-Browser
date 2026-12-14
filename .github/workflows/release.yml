@@ -1,0 +1,104 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create, e.g. v0.9.1. Leave empty to build without releasing.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build macOS DMG
+    runs-on: macos-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Match app version to the release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          version="${RELEASE_TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$RELEASE_TAG' is not a version like v1.2.3"
+            exit 1
+          fi
+          npm version "$version" --no-git-tag-version --allow-same-version
+
+      - name: Point update checks at this repository
+        run: npm pkg set repository.type=git "repository.url=https://github.com/${GITHUB_REPOSITORY}"
+
+      - name: Build DMG and ZIP (Apple silicon and Intel)
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$CSC_LINK" ]; then
+            npm run package -- --arm64 --x64 --publish never
+          else
+            # Without a Developer ID certificate, sign ad hoc: Apple silicon refuses to run
+            # downloaded apps whose signature is missing or broken ("app is damaged").
+            echo "::notice::No CSC_LINK secret configured; building with an ad-hoc signature."
+            CSC_IDENTITY_AUTO_DISCOVERY=false npm run package -- --arm64 --x64 --publish never \
+              -c.mac.identity=- -c.mac.hardenedRuntime=false
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artemis-browser-macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Artemis Browser ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.dmg
+            dist/*.zip
+          body: |
+            ## Download
+
+            | Mac | File |
+            | --- | --- |
+            | Apple silicon (M1 and later) | `Artemis-Browser-…-arm64.dmg` |
+            | Intel | `Artemis-Browser-…-x64.dmg` |
+
+            Open the DMG and drag **Artemis Browser** into Applications.
+
+            This build is not notarized by Apple, so macOS blocks it the first time. Open it once, then go to **System Settings › Privacy & Security** and click **Open Anyway**, or run:
+
+            ```sh
+            xattr -dr com.apple.quarantine "/Applications/Artemis Browser.app"
+            ```

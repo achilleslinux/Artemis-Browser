@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:" />
+    <title>Artemis Browser</title>
+    <link rel="stylesheet" href="shell.css" />
+    <link id="glisse-styles" rel="stylesheet" href="generated/glisse.css" />
+    <link rel="stylesheet" href="crystal.css" />
+    <link rel="stylesheet" href="glisse-theme.css" />
+    <link rel="stylesheet" href="liquid.css" />
+  </head>
+  <body>
+    <header class="browser-chrome">
+      <div id="tab-strip" class="tab-strip" aria-label="Tabs"></div>
+      <button id="new-tab" class="icon-button new-tab" type="button" aria-label="New tab" title="New Tab">+</button>
+      <div class="toolbar">
+        <div class="navigation-controls" aria-label="Navigation controls">
+          <button id="back" class="icon-button" type="button" aria-label="Go back" title="Back">‹</button>
+          <button id="forward" class="icon-button" type="button" aria-label="Go forward" title="Forward">›</button>
+          <button id="reload" class="icon-button reload" type="button" aria-label="Reload" title="Reload">↻</button>
+          <button id="home" class="icon-button home" type="button" aria-label="Go to home page" title="Home">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" /></svg>
+          </button>
+        </div>
+        <form id="address-form" class="address-form">
+          <span class="site-mark" aria-hidden="true"><span class="site-glyph">✦</span><span class="load-spinner"></span></span>
+          <input id="address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Search or enter website" aria-label="Search or enter website" />
+          <button id="zoom-indicator" class="zoom-indicator" type="button" hidden title="Reset zoom to 100%">100%</button>
+          <button id="bookmark-star" class="bookmark-star" type="button" hidden aria-pressed="false" aria-label="Bookmark this tab" title="Bookmark this tab (⌘D)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>
+          </button>
+        </form>
+        <div class="toolbar-spacer" aria-hidden="true"></div>
+        <button id="downloads-button" class="icon-button utility-button downloads-button" type="button" hidden aria-label="Downloads" title="Downloads (⌥⌘L)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" /></svg>
+        </button>
+        <div id="session-timer" class="session-timer" hidden role="timer" aria-live="off">
+          <span class="session-timer-icon" aria-hidden="true"></span>
+          <span id="session-timer-time" class="session-timer-time">--:--</span>
+          <button id="session-timer-extend" class="session-timer-button" type="button" title="Add 10 minutes">+10</button>
+          <button id="session-timer-stop" class="session-timer-button stop" type="button" title="Stop the timer, close this session and erase its history">Stop</button>
+        </div>
+        <button id="private-badge" class="private-badge" type="button" hidden title="Private window — nothing is saved after it closes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5c2.5-1 5.5-1.5 9-1.5s6.5.5 9 1.5M5.5 10l1.5-5h10l1.5 5" /><circle cx="8" cy="15.5" r="2.6" /><circle cx="16" cy="15.5" r="2.6" /><path d="M10.6 15.2c.9-.5 1.9-.5 2.8 0" /></svg>
+          <span id="private-badge-label">Private</span>
+        </button>
+        <button id="profile-button" class="profile-button" type="button" title="Profiles" aria-label="Profiles"><span id="profile-initial">P</span></button>
+        <button id="extensions" class="icon-button utility-button" type="button" aria-label="Extensions" title="Extensions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-2.2a2.8 2.8 0 1 1 0-4H19a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2Zm0 0v5a2 2 0 0 1-2 2h-5v-2.2a2.8 2.8 0 1 0-4 0V20H5a2 2 0 0 1-2-2v-5h2.2a2.8 2.8 0 1 0 0-4H3V6a2 2 0 0 1 2-2h5v2.2a2.8 2.8 0 1 0 4 0V4h3a2 2 0 0 1 2 2v3" /></svg>
+        </button>
+        <button id="app-menu" class="icon-button utility-button settings-button" type="button" aria-haspopup="menu" aria-label="Customize and control Artemis Browser" title="Customize and control Artemis Browser">⋮</button>
+      </div>
+    </header>
+    <nav id="bookmarks-bar" class="bookmarks-bar" hidden aria-label="Bookmarks bar">
+      <div id="bookmarks-bar-items" class="bookmarks-bar-items"></div>
+      <button id="all-bookmarks" class="bookmarks-bar-all" type="button" title="Bookmark Manager (⌥⌘B)">All Bookmarks</button>
+    </nav>
+    <div id="find-bar" class="find-bar" hidden role="search" aria-label="Find in page">
+      <label class="find-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></svg>
+        <input id="find-input" type="text" autocomplete="off" spellcheck="false" placeholder="Find in page" aria-label="Find in page" />
+        <span id="find-count" class="find-count" aria-live="polite"></span>
+      </label>
+      <div class="find-steps">
+        <button id="find-previous" class="find-step" type="button" aria-label="Previous match" title="Previous match (⇧⌘G)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+        </button>
+        <button id="find-next" class="find-step" type="button" aria-label="Next match" title="Next match (⌘G)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+      </div>
+      <button id="find-done" class="find-done" type="button">Done</button>
+    </div>
+    <section id="control-page" class="control-page" hidden aria-label="Artemis settings">
+      <aside class="control-sidebar">
+        <div class="control-sidebar-heading">LIBRARY</div>
+        <button class="control-nav" data-section="history" type="button">History</button>
+        <button class="control-nav" data-section="downloads" type="button">Downloads</button>
+        <button class="control-nav" data-section="bookmarks" type="button">Bookmarks</button>
+        <div class="control-sidebar-heading">SETTINGS</div>
+        <button class="control-nav active" data-section="appearance" type="button">Appearance</button>
+        <button class="control-nav" data-section="themes" type="button">Themes</button>
+        <button class="control-nav" data-section="startup" type="button">Home and startup</button>
+        <button class="control-nav" data-section="profiles" type="button">Profiles and private</button>
+        <button class="control-nav" data-section="lock" type="button">Browser lock</button>
+        <button class="control-nav" data-section="search" type="button">Search engine</button>
+        <button class="control-nav" data-section="bookmark-settings" type="button">Bookmark settings</button>
+        <button class="control-nav" data-section="blocker" type="button">Ad blocker</button>
+        <button class="control-nav" data-section="privacy" type="button">Privacy and security</button>
+        <button class="control-nav" data-section="extensions" type="button">Extensions</button>
+        <button class="control-nav" data-section="about" type="button">About Artemis</button>
+        <button id="close-control-page" class="back-to-browser" type="button">‹ Back to browser</button>
+      </aside>
+      <main class="control-content">
+        <section id="history-section" class="control-section library-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>History.</h1>
+          <div class="library-toolbar">
+            <input id="history-search" class="library-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search history" aria-label="Search history" />
+            <button id="clear-history" class="secondary-button danger-button" type="button">Clear history…</button>
+          </div>
+          <div id="history-list" class="library-list" aria-live="polite"></div>
+        </section>
+        <section id="downloads-section" class="control-section library-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>Downloads.</h1>
+          <div class="library-toolbar">
+            <p class="library-note">Files are saved to your Downloads folder.</p>
+            <button id="open-downloads-folder" class="secondary-button" type="button">Open Downloads folder</button>
+            <button id="clear-downloads" class="secondary-button" type="button">Clear list</button>
+          </div>
+          <div id="downloads-list" class="library-list" aria-live="polite"></div>
+        </section>
+        <section id="bookmarks-section" class="control-section library-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>Bookmarks.</h1>
+          <div class="library-toolbar">
+            <input id="bookmarks-search" class="library-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search bookmarks" aria-label="Search bookmarks" />
+          </div>
+          <div id="bookmarks-list" class="library-list" aria-live="polite"></div>
+        </section>
+        <section id="appearance-section" class="control-section">
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Appearance.</h1>
+          <div class="settings-card theme-card">
+            <div>
+              <h2>Color scheme</h2>
+              <p>Choose the palette Artemis uses throughout the browser. System follows your macOS appearance automatically.</p>
+            </div>
+            <fieldset class="theme-picker" aria-label="Color scheme">
+              <label class="theme-choice">
+                <input type="radio" name="theme" value="light" />
+                <span>Light</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="theme" value="dark" />
+                <span>Dark</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="theme" value="system" checked />
+                <span>System</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card tab-layout-card">
+            <div>
+              <h2>Tab layout</h2>
+              <p>Automatic follows the window: a top strip when the window is wide, a sidebar when it is tall. Horizontal and Vertical stay put.</p>
+            </div>
+            <fieldset class="theme-picker tab-layout-picker" aria-label="Tab layout">
+              <label class="theme-choice">
+                <input type="radio" name="tab-layout" value="automatic" checked />
+                <span>Automatic</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="tab-layout" value="horizontal" />
+                <span><svg viewBox="0 0 28 20" aria-hidden="true"><rect x="1" y="1" width="26" height="18" rx="3" /><path d="M1 6.5h26M5 1v5.5M11 1v5.5" /></svg>Horizontal</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="tab-layout" value="vertical" />
+                <span><svg viewBox="0 0 28 20" aria-hidden="true"><rect x="1" y="1" width="26" height="18" rx="3" /><path d="M9 1v18M2.5 6h4.5M2.5 9.5h4.5M2.5 13h4.5" /></svg>Vertical</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Address bar</h2>
+              <p>Keep the address field under the tabs, or move it to the bottom of the window.</p>
+            </div>
+            <fieldset class="theme-picker" data-preference="addressBar" aria-label="Address bar position">
+              <label class="theme-choice">
+                <input type="radio" name="address-bar" value="top" checked />
+                <span>Top</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="address-bar" value="bottom" />
+                <span>Bottom</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Theme and colors</h2>
+              <p>Pick a theme, frame color or New Tab background for this profile.</p>
+            </div>
+            <button class="secondary-button" type="button" data-open-section="themes">Customize Theme</button>
+          </div>
+          <div class="settings-card appearance-card">
+            <div>
+              <h2>Glass opacity</h2>
+              <p>Lower values are more translucent. Text and controls stay clear across the full 10–100% range.</p>
+            </div>
+            <label class="glass-opacity-control" for="glass-opacity">
+              <span id="glass-opacity-value" class="glass-opacity-value">14%</span>
+              <input id="glass-opacity" type="range" min="10" max="100" value="14" step="1" aria-describedby="glass-opacity-help" />
+              <span id="glass-opacity-help" class="visually-hidden">Adjust the opacity of Artemis glass surfaces.</span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Show Home button</h2>
+              <p>Keep a Home button next to Reload in the toolbar. ⇧⌘H always takes you home.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="showHomeButton" aria-label="Show Home button" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Reduce motion</h2>
+              <p>Turn off springy tab, button and page animations in Artemis. Loading indicators still spin so you can tell a page is working.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="reduceMotion" aria-label="Reduce motion" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+        </section>
+        <section id="startup-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Home and startup.</h1>
+          <div class="settings-card">
+            <div>
+              <h2>On startup</h2>
+              <p>Start fresh with the Home page, or reopen the tabs you had open when you last quit.</p>
+            </div>
+            <fieldset class="theme-picker" data-preference="startupMode" aria-label="On startup">
+              <label class="theme-choice">
+                <input type="radio" name="startup-mode" value="home" checked />
+                <span>Home page</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="startup-mode" value="restore" />
+                <span>Continue where you left off</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Warn before quitting</h2>
+              <p>Ask before quitting with more than one tab open, so ⌘Q doesn’t close everything by accident.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="warnBeforeQuit" aria-label="Warn before quitting" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <h3 class="settings-group-heading">Home page</h3>
+          <div class="settings-card">
+            <div>
+              <h2>Show clock</h2>
+              <p>Show the time at the top of the Home page.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="showClock" aria-label="Show clock" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Use 24-hour time</h2>
+              <p>Show 14:30 instead of 2:30 PM.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="clock24Hour" aria-label="Use 24-hour time" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Show speed dials</h2>
+              <p>Show the sites you’ve pinned to the Home page.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="showSpeedDials" aria-label="Show speed dials" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Show recently visited</h2>
+              <p>Show the sites you’ve visited most recently. They’re stored only on this Mac.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="showRecentSites" aria-label="Show recently visited" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+        </section>
+        <section id="themes-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Themes.</h1>
+          <p class="section-lead">Give each profile its own look. A theme sets the frame color and the background of the New Tab page.</p>
+          <div class="settings-card theme-current-card">
+            <div id="theme-preview" class="theme-preview" aria-hidden="true">
+              <span class="theme-preview-frame"><i></i><i></i><b></b></span>
+              <span class="theme-preview-page"><span class="theme-preview-search"></span></span>
+            </div>
+            <div class="theme-current-copy">
+              <h2 id="theme-current-name">Default</h2>
+              <p id="theme-current-detail">Clear Liquid Glass.</p>
+            </div>
+            <div class="settings-buttons theme-current-actions">
+              <button id="theme-store" class="secondary-button" type="button">Get More Themes</button>
+              <button id="theme-reset" class="secondary-button" type="button">Reset to Default</button>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Frame color</h2>
+              <p>Tints the toolbar, tabs, Home page and Settings. Choosing a background picks a matching color, which you can change here.</p>
+            </div>
+            <div class="theme-colors">
+              <fieldset id="theme-color-presets" class="pane-color-picker" aria-label="Frame color"></fieldset>
+              <label class="custom-color-choice" title="Custom color">
+                <input id="theme-custom-color" type="color" value="#8e8e93" aria-label="Custom color" />
+                <span class="custom-color-swatch" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+          <h3 class="settings-group-heading">New Tab background</h3>
+          <div class="settings-card theme-gallery-card">
+            <div>
+              <h2>Artemis collection</h2>
+              <p>Hand-tuned gradients, each with its own frame color.</p>
+            </div>
+            <div id="theme-gallery" class="theme-gallery" role="radiogroup" aria-label="Artemis themes"></div>
+          </div>
+          <div id="theme-wallpapers-card" class="settings-card theme-gallery-card">
+            <div>
+              <h2>macOS wallpapers</h2>
+              <p>Pictures that came with your Mac.</p>
+            </div>
+            <div id="theme-wallpapers" class="theme-gallery" role="radiogroup" aria-label="macOS wallpapers"></div>
+          </div>
+          <p id="theme-feedback" class="settings-feedback" aria-live="polite"></p>
+        </section>
+        <section id="profiles-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Profiles.</h1>
+          <p class="section-lead">Keep work and personal browsing apart. Each profile opens in its own window with its own history, bookmarks, cookies, extensions and saved tabs.</p>
+          <div id="profile-list" class="profile-list" aria-live="polite"></div>
+          <form id="new-profile-form" class="settings-card new-profile-card">
+            <div>
+              <h2>Add a profile</h2>
+              <p>Name it after what you use it for, like Work or School.</p>
+            </div>
+            <div class="new-profile-controls">
+              <input id="new-profile-name" class="text-input" type="text" maxlength="40" autocomplete="off" placeholder="Profile name" aria-label="Profile name" />
+              <div id="new-profile-colors" class="profile-color-picker" role="radiogroup" aria-label="Profile color"></div>
+              <button class="secondary-button" type="submit">Add Profile</button>
+            </div>
+            <p id="profile-feedback" class="settings-feedback" aria-live="polite"></p>
+          </form>
+          <h3 class="settings-group-heading">Private browsing</h3>
+          <div class="settings-card">
+            <div>
+              <h2>Private window</h2>
+              <p>Browse without keeping history, cookies or site data. Everything is erased when you close the window. Press ⇧⌘N.</p>
+            </div>
+            <button id="open-private-window" class="secondary-button" type="button">New Private Window</button>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Timed private session</h2>
+              <p>A private window with a countdown. When the time runs out or you stop the timer, its windows close and their history, cookies and site data are erased.</p>
+            </div>
+            <div class="settings-buttons">
+              <label class="select-control compact-select">
+                <span class="visually-hidden">Session length</span>
+                <select id="timed-session-length" aria-label="Session length">
+                  <option value="10">10 minutes</option>
+                  <option value="30" selected>30 minutes</option>
+                  <option value="60">1 hour</option>
+                  <option value="120">2 hours</option>
+                </select>
+              </label>
+              <button id="start-timed-session" class="secondary-button" type="button">Start</button>
+            </div>
+          </div>
+        </section>
+        <section id="lock-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Browser lock.</h1>
+          <div class="settings-card lock-status-card">
+            <span class="lock-status-icon" aria-hidden="true"></span>
+            <div>
+              <h2 id="lock-status-title">Browser lock is off</h2>
+              <p id="lock-status-detail">Set a passcode to lock Artemis when you step away. Locking covers every window, including private ones.</p>
+            </div>
+            <button id="lock-now" class="secondary-button" type="button" hidden>Lock Now</button>
+          </div>
+          <form id="passcode-form" class="settings-card passcode-card">
+            <div>
+              <h2 id="passcode-form-title">Set a passcode</h2>
+              <p id="passcode-form-detail">Use 4 to 32 characters. You’ll need it every time you unlock Artemis.</p>
+            </div>
+            <div class="passcode-fields">
+              <input id="passcode-current" class="text-input" type="password" autocomplete="off" placeholder="Current passcode" aria-label="Current passcode" hidden />
+              <input id="passcode-new" class="text-input" type="password" autocomplete="new-password" placeholder="New passcode" aria-label="New passcode" />
+              <input id="passcode-confirm" class="text-input" type="password" autocomplete="new-password" placeholder="Confirm new passcode" aria-label="Confirm new passcode" />
+              <div class="settings-buttons">
+                <button id="remove-passcode" class="secondary-button danger-button" type="button" hidden>Turn Off Lock</button>
+                <button id="save-passcode" class="secondary-button" type="submit">Turn On Lock</button>
+              </div>
+            </div>
+            <p id="passcode-feedback" class="settings-feedback" aria-live="polite"></p>
+          </form>
+          <div class="lock-options">
+            <div class="settings-card">
+              <div>
+                <h2>Lock automatically</h2>
+                <p>Lock Artemis after your Mac has been idle for a while. Press ⌃⌘L to lock it yourself.</p>
+              </div>
+              <label class="select-control compact-select">
+                <span class="visually-hidden">Lock after</span>
+                <select id="auto-lock" aria-label="Lock after">
+                  <option value="0">Never</option>
+                  <option value="1">After 1 minute</option>
+                  <option value="5">After 5 minutes</option>
+                  <option value="15">After 15 minutes</option>
+                  <option value="30">After 30 minutes</option>
+                  <option value="60">After 1 hour</option>
+                </select>
+              </label>
+            </div>
+            <div class="settings-card">
+              <div>
+                <h2>Lock when Artemis opens</h2>
+                <p>Ask for the passcode every time you start Artemis.</p>
+              </div>
+              <label class="switch">
+                <input id="lock-on-startup" type="checkbox" role="switch" aria-label="Lock when Artemis opens" />
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="settings-card">
+              <div>
+                <h2>Lock when your Mac sleeps</h2>
+                <p>Also locks when you lock your screen.</p>
+              </div>
+              <label class="switch">
+                <input id="lock-on-sleep" type="checkbox" role="switch" aria-label="Lock when your Mac sleeps" />
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+        </section>
+        <section id="search-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Search.</h1>
+          <div class="settings-card search-card">
+            <div>
+              <h2>Default search engine</h2>
+              <p>Choose where Artemis sends search terms entered in either address bar. Full web addresses still open directly.</p>
+            </div>
+            <label class="select-control" for="search-engine">
+              <span>Search with</span>
+              <select id="search-engine" aria-label="Default search engine">
+                <option value="google">Google</option>
+                <option value="bing">Bing</option>
+                <option value="ecosia">Ecosia</option>
+                <option value="startpage">Startpage</option>
+              </select>
+            </label>
+          </div>
+        </section>
+        <section id="bookmark-settings-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Bookmarks.</h1>
+          <div class="settings-card">
+            <div>
+              <h2>Show bookmarks bar</h2>
+              <p>Keep your bookmarks one click away in a bar under the toolbar. Press ⇧⌘B to show or hide it.</p>
+            </div>
+            <label class="switch">
+              <input id="show-bookmarks-bar" type="checkbox" role="switch" aria-label="Show bookmarks bar" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Open bookmarks in a new tab</h2>
+              <p>Otherwise bookmarks open in the current tab. Hold ⌘ while clicking to always use a new tab.</p>
+            </div>
+            <label class="switch">
+              <input id="open-bookmarks-in-new-tab" type="checkbox" role="switch" aria-label="Open bookmarks in a new tab" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Import and export</h2>
+              <p>Bring in bookmarks exported from Chrome, Safari, Firefox or Edge as an HTML file, or save yours to use elsewhere.</p>
+              <p id="bookmark-transfer-feedback" class="settings-feedback" aria-live="polite"></p>
+            </div>
+            <div class="settings-buttons">
+              <button id="import-bookmarks" class="secondary-button" type="button">Import…</button>
+              <button id="export-bookmarks" class="secondary-button" type="button">Export…</button>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Your bookmarks</h2>
+              <p id="bookmark-count">No bookmarks yet.</p>
+            </div>
+            <div class="settings-buttons">
+              <button id="manage-bookmarks" class="secondary-button" type="button">Manage bookmarks</button>
+              <button id="delete-all-bookmarks" class="secondary-button danger-button" type="button">Delete all…</button>
+            </div>
+          </div>
+        </section>
+        <section id="blocker-section" class="control-section" hidden>
+          <p class="control-eyebrow">PRIVACY</p>
+          <h1>Ad and tracker blocker.</h1>
+          <p class="section-lead">Artemis drops advertising and tracking requests before they leave your Mac. The same levels are used in every profile, including private windows.</p>
+          <h3 class="settings-group-heading">Set your default blocking level</h3>
+          <div id="blocker-levels" class="blocker-levels" role="radiogroup" aria-label="Blocking level"></div>
+          <form id="blocker-editor" class="settings-card blocker-editor" hidden>
+            <div>
+              <h2 id="blocker-editor-title">Edit</h2>
+              <p id="blocker-editor-detail"></p>
+            </div>
+            <div class="blocker-editor-fields">
+              <label class="blocker-field">Also block these domains
+                <textarea id="blocker-extra" rows="5" spellcheck="false" placeholder="ads.example.com"></textarea>
+              </label>
+              <label class="blocker-field" id="blocker-allow-field">Don’t block these sites
+                <textarea id="blocker-allow" rows="4" spellcheck="false" placeholder="example.com"></textarea>
+              </label>
+              <div class="settings-buttons">
+                <button id="blocker-save-edit" class="secondary-button" type="submit">Save</button>
+                <button id="blocker-delete-custom" class="secondary-button danger-button" type="button" hidden>Delete level</button>
+              </div>
+              <p id="blocker-edit-feedback" class="settings-feedback" aria-live="polite"></p>
+            </div>
+          </form>
+          <div class="settings-card">
+            <div>
+              <h2>Custom blocking level</h2>
+              <p>Block only the domains you list. One domain per line.</p>
+            </div>
+            <button id="blocker-add-custom" class="secondary-button" type="button">Add custom level</button>
+          </div>
+          <form id="blocker-custom-form" class="settings-card blocker-editor" hidden>
+            <div>
+              <h2>New level</h2>
+              <p>Artemis switches to this level after you add it.</p>
+            </div>
+            <div class="blocker-editor-fields">
+              <label class="blocker-field">Name
+                <input id="blocker-custom-name" class="text-input" type="text" maxlength="40" placeholder="Work" />
+              </label>
+              <label class="blocker-field">Domains
+                <textarea id="blocker-custom-domains" rows="5" spellcheck="false" placeholder="ads.example.com"></textarea>
+              </label>
+              <div class="settings-buttons">
+                <button class="secondary-button" type="submit">Add level</button>
+              </div>
+              <p id="blocker-custom-feedback" class="settings-feedback" aria-live="polite"></p>
+            </div>
+          </form>
+          <p id="blocker-status" class="section-lead"></p>
+        </section>
+        <section id="privacy-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Privacy and security.</h1>
+          <div class="settings-card cookie-policy-card">
+            <div>
+              <h2>Cookies and site data</h2>
+              <p>Cookies let sites remember you, like keeping you signed in. Third-party cookies come from other sites embedded in a page and are mostly used to track you across the web.</p>
+            </div>
+            <fieldset class="cookie-policy-picker" aria-label="Cookie policy">
+              <label class="cookie-choice">
+                <input type="radio" name="cookie-policy" value="allow-all" checked />
+                <span><strong>Allow all cookies</strong><small>Sites work as expected.</small></span>
+              </label>
+              <label class="cookie-choice">
+                <input type="radio" name="cookie-policy" value="block-third-party" />
+                <span><strong>Block third-party cookies</strong><small>Sites you visit can still remember you, but embedded sites can’t follow you around the web. A few sign-in and chat widgets may break.</small></span>
+              </label>
+              <label class="cookie-choice">
+                <input type="radio" name="cookie-policy" value="block-all" />
+                <span><strong>Block all cookies</strong><small>Not recommended. You won’t be able to stay signed in to most sites.</small></span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Clear cookies and site data when you quit</h2>
+              <p>You’ll be signed out of sites each time you quit Artemis Browser.</p>
+            </div>
+            <label class="switch">
+              <input id="clear-on-quit" type="checkbox" role="switch" aria-label="Clear cookies and site data when you quit" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card site-data-card">
+            <div class="site-data-header">
+              <div>
+                <h2>Stored cookies</h2>
+                <p id="site-data-summary">Checking stored cookies…</p>
+              </div>
+              <button id="delete-all-site-data" class="secondary-button danger-button" type="button">Delete all cookies and site data</button>
+            </div>
+            <input id="site-data-filter" class="site-data-filter" type="search" autocomplete="off" spellcheck="false" placeholder="Search sites" aria-label="Search sites with stored cookies" />
+            <ul id="site-data-list" class="site-data-list" aria-live="polite"></ul>
+          </div>
+        </section>
+        <section id="extensions-section" class="control-section" hidden>
+          <p class="control-eyebrow">EXTENSIONS</p>
+          <h1>Extensions.</h1>
+          <p class="section-intro">Install compatible extensions from the Chrome Web Store, or load an unpacked extension folder. Installed extensions are restored when Artemis opens.</p>
+          <section class="web-store-card">
+            <div>
+              <h2>Chrome Web Store</h2>
+              <p>Browse the Store in a new Artemis tab and choose Add to Chrome on any listing to install it in Artemis. You can also paste a listing URL or extension ID here.</p>
+            </div>
+            <div class="web-store-actions">
+              <button id="open-chrome-web-store" class="secondary-button" type="button">Open Chrome Web Store</button>
+              <div class="store-install-row">
+                <input id="chrome-web-store-link" type="text" autocomplete="off" spellcheck="false" placeholder="Paste Web Store URL or extension ID" aria-label="Chrome Web Store URL or extension ID" />
+                <button id="install-from-chrome-web-store" class="primary-button" type="button">Install</button>
+              </div>
+            </div>
+          </section>
+          <div class="extension-actions">
+            <button id="load-extension" class="primary-button" type="button">Load unpacked extension</button>
+            <span id="extension-feedback" class="extension-feedback" aria-live="polite"></span>
+          </div>
+          <div id="extension-list" class="extension-list" aria-live="polite"></div>
+        </section>
+        <section id="about-section" class="control-section about-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>About Artemis.</h1>
+          <div class="about-hero">
+            <div class="about-icon-wrap"><span class="artemis-logo logo-96" role="img" aria-label="Artemis"><span class="artemis-logo-letter">A</span></span></div>
+            <h2 id="about-name">Artemis Browser</h2>
+            <p class="about-tagline">A calm, glass-clear browser for your Mac.</p>
+            <p class="about-author">Authored by Avinash Kumar aka Achilles' HEEL</p>
+            <div class="about-pills">
+              <span id="about-version" class="about-pill">Version —</span>
+              <span id="about-arch" class="about-pill subtle">—</span>
+            </div>
+            <div id="update-panel" class="update-panel" data-status="idle" aria-live="polite">
+              <span class="update-icon" aria-hidden="true"></span>
+              <div class="update-copy">
+                <strong id="update-title">Check for updates</strong>
+                <span id="update-detail"></span>
+              </div>
+              <div class="update-actions">
+                <button id="update-secondary" class="secondary-button" type="button" hidden>Release notes</button>
+                <button id="update-primary" class="primary-button" type="button">Check for Updates</button>
+              </div>
+            </div>
+          </div>
+          <div class="about-grid">
+            <div class="about-stat"><span>Engine</span><strong id="about-chromium">—</strong></div>
+            <div class="about-stat"><span>Runtime</span><strong id="about-electron">—</strong></div>
+            <div class="about-stat"><span>macOS</span><strong id="about-os">—</strong></div>
+            <div class="about-stat"><span>Chip</span><strong id="about-chip">—</strong></div>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Check for updates automatically</h2>
+              <p>Artemis checks GitHub once a day and shows a dot on the ⋮ button when a new version is ready. Nothing is installed without you.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="autoCheckUpdates" aria-label="Check for updates automatically" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Pause updates</h2>
+              <p id="pause-updates-detail">Skip automatic checks and the update dot for up to 2 months. You can still check yourself from this page.</p>
+            </div>
+            <label class="select-control compact-select">
+              <span class="visually-hidden">Pause updates for</span>
+              <select id="pause-updates" aria-label="Pause updates for">
+                <option value="0">Not paused</option>
+                <option value="7">1 week</option>
+                <option value="14">2 weeks</option>
+                <option value="30">1 month</option>
+                <option value="60">2 months</option>
+              </select>
+            </label>
+          </div>
+          <p class="about-legal">Artemis Browser is open source under the MIT License and built on the Chromium project.</p>
+          <div class="about-links">
+            <button id="replay-onboarding" class="link-button" type="button">Show welcome tour</button>
+            <button id="report-problem" class="link-button" type="button" hidden>Report a problem</button>
+          </div>
+        </section>
+      </main>
+    </section>
+    <section id="lock-screen" class="lock-screen" hidden role="dialog" aria-modal="true" aria-labelledby="lock-title">
+      <div class="lock-drag" aria-hidden="true"></div>
+      <form id="lock-form" class="lock-card">
+        <div class="lock-icon-wrap"><span class="artemis-logo logo-84" role="img" aria-label="Artemis"><span class="artemis-logo-letter">A</span></span><span class="lock-glyph" aria-hidden="true"></span></div>
+        <h1 id="lock-title">Artemis is locked</h1>
+        <p>Enter your passcode to continue.</p>
+        <div class="lock-input-row">
+          <input id="lock-passcode" type="password" autocomplete="off" placeholder="Passcode" aria-label="Passcode" />
+          <button class="lock-submit" type="submit" aria-label="Unlock">→</button>
+        </div>
+        <p id="lock-error" class="lock-error" aria-live="assertive"></p>
+        <button id="forgot-passcode" class="link-button" type="button">Forgot passcode?</button>
+      </form>
+    </section>
+    <section id="onboarding" class="onboarding" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+      <div class="onboarding-drag" aria-hidden="true"></div>
+      <div class="onboarding-card">
+        <div class="onboarding-step" data-step="welcome">
+          <span class="artemis-logo logo-112 onboarding-icon" role="img" aria-label="Artemis"><span class="artemis-logo-letter">A</span></span>
+          <h1 id="onboarding-title">Welcome to Artemis Browser</h1>
+          <p class="onboarding-lead">A calm, glass-clear browser for your Mac. Let’s set a few things up — it takes less than a minute.</p>
+        </div>
+
+        <div class="onboarding-step" data-step="look" hidden>
+          <p class="onboarding-eyebrow">STEP 1 OF 3</p>
+          <h1>Make it yours.</h1>
+          <p class="onboarding-lead">Pick a look. Changes apply right away, and you can adjust them any time in Settings.</p>
+          <div class="onboarding-field">
+            <span class="onboarding-label">Appearance</span>
+            <fieldset class="theme-picker" aria-label="Appearance">
+              <label class="theme-choice"><input type="radio" name="ob-theme" value="light" /><span>Light</span></label>
+              <label class="theme-choice"><input type="radio" name="ob-theme" value="dark" /><span>Dark</span></label>
+              <label class="theme-choice"><input type="radio" name="ob-theme" value="system" /><span>System</span></label>
+            </fieldset>
+          </div>
+          <div class="onboarding-field">
+            <span class="onboarding-label">Pane color</span>
+            <fieldset class="pane-color-picker" aria-label="Pane color">
+              <label class="pane-color-choice" title="Graphite"><input type="radio" name="ob-pane-color" value="graphite" /><span class="pane-swatch" data-color="graphite"></span><span class="visually-hidden">Graphite</span></label>
+              <label class="pane-color-choice" title="Blue"><input type="radio" name="ob-pane-color" value="blue" /><span class="pane-swatch" data-color="blue"></span><span class="visually-hidden">Blue</span></label>
+              <label class="pane-color-choice" title="Purple"><input type="radio" name="ob-pane-color" value="purple" /><span class="pane-swatch" data-color="purple"></span><span class="visually-hidden">Purple</span></label>
+              <label class="pane-color-choice" title="Pink"><input type="radio" name="ob-pane-color" value="pink" /><span class="pane-swatch" data-color="pink"></span><span class="visually-hidden">Pink</span></label>
+              <label class="pane-color-choice" title="Red"><input type="radio" name="ob-pane-color" value="red" /><span class="pane-swatch" data-color="red"></span><span class="visually-hidden">Red</span></label>
+              <label class="pane-color-choice" title="Orange"><input type="radio" name="ob-pane-color" value="orange" /><span class="pane-swatch" data-color="orange"></span><span class="visually-hidden">Orange</span></label>
+              <label class="pane-color-choice" title="Yellow"><input type="radio" name="ob-pane-color" value="yellow" /><span class="pane-swatch" data-color="yellow"></span><span class="visually-hidden">Yellow</span></label>
+              <label class="pane-color-choice" title="Green"><input type="radio" name="ob-pane-color" value="green" /><span class="pane-swatch" data-color="green"></span><span class="visually-hidden">Green</span></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <div class="onboarding-step" data-step="search" hidden>
+          <p class="onboarding-eyebrow">STEP 2 OF 3</p>
+          <h1>Choose your search engine.</h1>
+          <p class="onboarding-lead">Anything you type in the address bar that isn’t a web address is searched here.</p>
+          <fieldset class="onboarding-options two-up" aria-label="Search engine">
+            <label class="cookie-choice"><input type="radio" name="ob-search" value="google" /><span><strong>Google</strong><small>The most widely used search engine.</small></span></label>
+            <label class="cookie-choice"><input type="radio" name="ob-search" value="bing" /><span><strong>Bing</strong><small>Microsoft’s search engine.</small></span></label>
+            <label class="cookie-choice"><input type="radio" name="ob-search" value="ecosia" /><span><strong>Ecosia</strong><small>Uses its profits to plant trees.</small></span></label>
+            <label class="cookie-choice"><input type="radio" name="ob-search" value="startpage" /><span><strong>Startpage</strong><small>Google results without tracking.</small></span></label>
+          </fieldset>
+        </div>
+
+        <div class="onboarding-step" data-step="privacy" hidden>
+          <p class="onboarding-eyebrow">STEP 3 OF 3</p>
+          <h1>Your privacy, your call.</h1>
+          <p class="onboarding-lead">Choose how sites can use cookies. Site permissions like camera and location are always off by default.</p>
+          <fieldset class="onboarding-options" aria-label="Cookie policy">
+            <label class="cookie-choice"><input type="radio" name="ob-cookie" value="allow-all" /><span><strong>Allow all cookies</strong><small>Sites work as expected.</small></span></label>
+            <label class="cookie-choice"><input type="radio" name="ob-cookie" value="block-third-party" /><span><strong>Block third-party cookies</strong><small>Sites still remember you, but embedded trackers can’t follow you across the web.</small></span></label>
+            <label class="cookie-choice"><input type="radio" name="ob-cookie" value="block-all" /><span><strong>Block all cookies</strong><small>Most sites won’t keep you signed in.</small></span></label>
+          </fieldset>
+        </div>
+
+        <div class="onboarding-step" data-step="done" hidden>
+          <span class="artemis-logo logo-72 onboarding-icon small" role="img" aria-label="Artemis"><span class="artemis-logo-letter">A</span></span>
+          <h1>You’re all set.</h1>
+          <p class="onboarding-lead">A few things worth knowing:</p>
+          <ul class="onboarding-tips">
+            <li><kbd>⌘T</kbd><span>Open a new tab</span></li>
+            <li><kbd>⌘L</kbd><span>Jump to the address bar to search or enter a website</span></li>
+            <li><kbd>⋮</kbd><span>Zoom, print, extensions and settings live in the menu at the top right</span></li>
+            <li><kbd>↔</kbd><span>Drag empty space in the toolbar to move the window; double-click it to zoom</span></li>
+          </ul>
+        </div>
+
+        <footer class="onboarding-footer">
+          <button id="onboarding-skip" class="onboarding-link" type="button">Skip</button>
+          <div class="onboarding-dots" aria-hidden="true"></div>
+          <div class="onboarding-actions">
+            <button id="onboarding-back" class="secondary-button" type="button">Back</button>
+            <button id="onboarding-next" class="primary-button" type="button">Get Started</button>
+          </div>
+        </footer>
+      </div>
+    </section>
+    <script src="themes.js"></script>
+    <script src="shell.js"></script>
+    <script src="generated/glass.js"></script>
+  </body>
+</html>
