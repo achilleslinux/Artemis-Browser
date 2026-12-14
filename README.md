@@ -20,7 +20,7 @@ Check for Updates reads [this repository’s releases](https://github.com/achill
 
 ## Build
 
-Node.js 22 or later, on macOS.
+Node.js 26 or later, on macOS.
 
 ```sh
 npm install
