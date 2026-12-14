@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:" />
+    <title>New Tab</title>
+    <link rel="stylesheet" href="newtab.css" />
+    <link id="glisse-styles" rel="stylesheet" href="generated/glisse.css" />
+    <link rel="stylesheet" href="crystal.css" />
+    <link rel="stylesheet" href="glisse-theme.css" />
+    <link rel="stylesheet" href="liquid.css" />
+  </head>
+  <body>
+    <main class="new-tab-home">
+      <div class="new-tab-content">
+        <time id="current-time" class="current-time" aria-live="off">--:--</time>
+        <form id="new-tab-address-form" class="new-tab-address-form">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.2 4.2" /></svg>
+          <input id="new-tab-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Search or enter website" aria-label="Search or enter website" autofocus />
+        </form>
+        <p id="private-notice" class="private-notice" hidden></p>
+        <div class="start-page-sections">
+          <section class="start-section" aria-labelledby="speed-dials-heading">
+            <div class="section-heading">
+              <h2 id="speed-dials-heading">Speed dials</h2>
+              <button id="add-speed-dial" class="add-speed-dial" type="button" aria-label="Add speed dial" title="Add speed dial">+</button>
+            </div>
+            <div id="speed-dials" class="dial-grid speed-dial-grid" aria-live="polite"></div>
+          </section>
+          <section class="start-section" aria-labelledby="frequent-heading">
+            <div class="section-heading">
+              <h2 id="frequent-heading">Recently visited</h2>
+              <span class="section-caption">On this Mac</span>
+            </div>
+            <div id="frequently-visited" class="dial-grid frequent-grid" aria-live="polite"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+    <button id="customize-theme" class="customize-theme" type="button" title="Customize this page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="m13.5 6.5 4 4" /></svg>
+      <span>Customize</span>
+    </button>
+    <script src="themes.js"></script>
+    <script src="newtab.js"></script>
+    <script src="generated/glass.js"></script>
+  </body>
+</html>

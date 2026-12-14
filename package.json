@@ -1,0 +1,54 @@
+{
+  "name": "artemis-browser",
+  "version": "0.9.0",
+  "description": "Artemis — a focused browser for Mac and iPhone.",
+  "main": "src/main.cjs",
+  "author": "achilleslinux",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/achilleslinux/Artemis-Browser.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build:glass": "node scripts/build-glass.cjs",
+    "predev": "npm run build:glass",
+    "prestart": "npm run build:glass",
+    "prepackage": "npm run build:glass",
+    "dev": "electron .",
+    "start": "electron .",
+    "package": "electron-builder --mac dmg zip",
+    "package:ios": "sh scripts/package-ios.sh"
+  },
+  "devDependencies": {
+    "electron": "^44.2.0",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "com.artemis.browser",
+    "productName": "Artemis Browser",
+    "asar": true,
+    "artifactName": "Artemis-Browser-${version}-${arch}.${ext}",
+    "directories": {
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    }
+  },
+  "dependencies": {
+    "glisse": "^0.4.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

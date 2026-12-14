@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+    <title>Menu</title>
+    <link rel="stylesheet" href="menu.css" />
+  </head>
+  <body>
+    <div id="menu" class="menu" role="menu" aria-label="Customize and control Artemis Browser">
+      <button class="menu-item" role="menuitem" data-command="new-tab" type="button">
+        <span>New tab</span><kbd>⌘T</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="new-window" type="button">
+        <span>New window</span><kbd>⌘N</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="new-private-window" type="button">
+        <span>New private window</span><kbd>⇧⌘N</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="new-timed-window" type="button">
+        <span>New timed private window…</span><kbd>⌥⌘N</kbd>
+      </button>
+      <hr />
+      <div class="zoom-row" role="group" aria-label="Zoom">
+        <span class="zoom-label">Zoom</span>
+        <div class="zoom-controls">
+          <button id="zoom-out" class="zoom-button" role="menuitem" data-command="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (⌘−)">−</button>
+          <button id="zoom-value" class="zoom-value" role="menuitem" data-command="zoom-reset" type="button" title="Reset to 100% (⌘0)">100%</button>
+          <button id="zoom-in" class="zoom-button" role="menuitem" data-command="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (⌘+)">+</button>
+        </div>
+        <button id="full-screen" class="zoom-button full-screen" role="menuitem" data-command="full-screen" type="button" aria-label="Enter full screen" title="Full screen (⌃⌘F)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></svg>
+        </button>
+      </div>
+      <hr />
+      <button id="find" class="menu-item" role="menuitem" data-command="find" type="button">
+        <span>Find…</span><kbd>⌘F</kbd>
+      </button>
+      <button id="print" class="menu-item" role="menuitem" data-command="print" type="button">
+        <span>Print…</span><kbd>⌘P</kbd>
+      </button>
+      <hr />
+      <button class="menu-item" role="menuitem" data-command="history" type="button">
+        <span>History</span><kbd>⌘Y</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="downloads" type="button">
+        <span>Downloads</span><kbd>⌥⌘L</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="bookmarks" type="button">
+        <span>Bookmarks</span><kbd>⌥⌘B</kbd>
+      </button>
+      <button id="bookmark-tab" class="menu-item" role="menuitem" data-command="bookmark-tab" type="button">
+        <span>Bookmark this tab</span><kbd>⌘D</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="delete-browsing-data" type="button">
+        <span>Delete browsing data…</span><kbd>⇧⌘⌫</kbd>
+      </button>
+      <hr />
+      <button class="menu-item" role="menuitem" data-command="extensions" type="button">
+        <span>Extensions</span>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="settings" type="button">
+        <span>Settings</span><kbd>⌘,</kbd>
+      </button>
+      <button class="menu-item" role="menuitem" data-command="lock" type="button">
+        <span>Lock Artemis</span><kbd>⌃⌘L</kbd>
+      </button>
+      <button id="about" class="menu-item" role="menuitem" data-command="about" type="button">
+        <span>About Artemis Browser</span>
+      </button>
+      <hr />
+      <button class="menu-item" role="menuitem" data-command="quit" type="button">
+        <span>Quit Artemis Browser</span><kbd>⌘Q</kbd>
+      </button>
+    </div>
+    <script src="menu.js"></script>
+  </body>
+</html>

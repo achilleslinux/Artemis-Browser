@@ -1,0 +1,317 @@
+:root {
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  --page-background: #09090b;
+  --page-wash: radial-gradient(80% 90% at 50% 8%, rgba(255, 255, 255, .12), transparent 62%), radial-gradient(68% 75% at 10% 98%, rgba(255, 255, 255, .06), transparent 69%);
+  --wallpaper-opacity: .62;
+  --wallpaper-filter: blur(64px) saturate(0) brightness(.66);
+  --overlay: linear-gradient(180deg, rgba(4, 4, 6, .31), rgba(4, 4, 6, .44)), radial-gradient(ellipse 68% 58% at 50% 48%, rgba(255, 255, 255, .065), transparent 72%);
+  --text-primary: rgba(250, 250, 252, .96);
+  --text-secondary: rgba(222, 222, 227, .72);
+  --section-text: rgba(231, 231, 235, .76);
+  --dial-background: linear-gradient(135deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .035));
+  --dial-border: rgba(255, 255, 255, .18);
+  --dial-monogram: linear-gradient(145deg, rgba(255, 255, 255, .92), rgba(177, 177, 183, .8));
+  --dial-monogram-text: #111111;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page-background: #d7d7db;
+  --page-wash: radial-gradient(80% 90% at 50% 8%, rgba(255, 255, 255, .72), transparent 62%), radial-gradient(68% 75% at 10% 98%, rgba(0, 0, 0, .08), transparent 69%);
+  --wallpaper-opacity: .48;
+  --wallpaper-filter: blur(58px) saturate(0) brightness(.92);
+  --overlay: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(225, 225, 229, .34)), radial-gradient(ellipse 68% 58% at 50% 48%, rgba(255, 255, 255, .21), transparent 72%);
+  --text-primary: #151515;
+  --text-secondary: rgba(32, 32, 35, .72);
+  --section-text: rgba(24, 24, 27, .74);
+  --dial-background: linear-gradient(135deg, rgba(255, 255, 255, .52), rgba(222, 222, 226, .24));
+  --dial-border: rgba(0, 0, 0, .18);
+  --dial-monogram: linear-gradient(145deg, rgba(255, 255, 255, .98), rgba(184, 184, 190, .84));
+  --dial-monogram-text: #151515;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --page-background: #d7d7db;
+    --page-wash: radial-gradient(80% 90% at 50% 8%, rgba(255, 255, 255, .72), transparent 62%), radial-gradient(68% 75% at 10% 98%, rgba(0, 0, 0, .08), transparent 69%);
+    --wallpaper-opacity: .48;
+    --wallpaper-filter: blur(58px) saturate(0) brightness(.92);
+    --overlay: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(225, 225, 229, .34)), radial-gradient(ellipse 68% 58% at 50% 48%, rgba(255, 255, 255, .21), transparent 72%);
+    --text-primary: #151515;
+    --text-secondary: rgba(32, 32, 35, .72);
+    --section-text: rgba(24, 24, 27, .74);
+    --dial-background: linear-gradient(135deg, rgba(255, 255, 255, .52), rgba(222, 222, 226, .24));
+    --dial-border: rgba(0, 0, 0, .18);
+    --dial-monogram: linear-gradient(145deg, rgba(255, 255, 255, .98), rgba(184, 184, 190, .84));
+    --dial-monogram-text: #151515;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  margin: 0;
+  overflow: auto;
+  background: var(--page-wash), var(--page-background);
+  color: var(--text-primary);
+}
+
+body::before,
+body::after {
+  position: fixed;
+  z-index: 0;
+  content: "";
+  pointer-events: none;
+}
+
+body::before {
+  inset: -52px;
+  background-image: var(--wallpaper-image);
+  background-position: center;
+  background-size: cover;
+  filter: var(--wallpaper-filter);
+  opacity: var(--wallpaper-opacity);
+  transform: scale(1.16);
+}
+
+body::after {
+  inset: 0;
+  z-index: 1;
+  background: var(--overlay);
+  backdrop-filter: blur(8px) saturate(0);
+  -webkit-backdrop-filter: blur(8px) saturate(0);
+}
+
+.new-tab-home {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  padding: 38px 28px 22px;
+}
+
+.new-tab-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 800px);
+}
+
+.current-time {
+  color: var(--text-primary);
+  font-size: clamp(62px, 9vw, 104px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 570;
+  letter-spacing: -.07em;
+  line-height: .9;
+  text-shadow: 0 3px 22px rgba(0, 0, 0, .42), 0 0 44px rgba(255, 255, 255, .13);
+}
+
+.new-tab-address-form {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: min(100%, 500px);
+  height: 50px;
+  gap: 11px;
+  margin-top: 25px;
+  overflow: hidden;
+  padding: 0 17px;
+  border: 1px solid rgba(255, 255, 255, .29);
+  border-radius: 15px;
+  background: linear-gradient(122deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, .05));
+  box-shadow: 0 14px 32px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .22);
+  backdrop-filter: blur(28px) saturate(0);
+  -webkit-backdrop-filter: blur(28px) saturate(0);
+  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease, transform .18s ease;
+}
+
+.new-tab-address-form::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(113deg, rgba(255, 255, 255, .12), transparent 22% 76%, rgba(255, 255, 255, .045));
+}
+
+.new-tab-address-form > * { position: relative; z-index: 1; }
+
+.new-tab-address-form:focus-within {
+  border-color: rgba(255, 255, 255, .78);
+  background: linear-gradient(122deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .10));
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, .14), 0 16px 38px rgba(0, 0, 0, .34), inset 0 1px 0 rgba(255, 255, 255, .4);
+  transform: translateY(-1px);
+}
+
+.new-tab-address-form svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--text-primary);
+  stroke-linecap: round;
+  stroke-width: 1.8;
+}
+
+.new-tab-address-form input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 16px;
+}
+
+.new-tab-address-form input::placeholder { color: var(--text-secondary); }
+
+.start-page-sections {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: min(100%, 740px);
+  gap: 16px;
+  margin-top: 29px;
+}
+
+.start-section[aria-labelledby="frequent-heading"] { margin-top: auto; padding-top: 12px; }
+
+.start-section { padding: 0; }
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  padding: 0 4px 8px;
+}
+
+.section-heading h2 {
+  margin: 0;
+  color: var(--section-text);
+  font-size: 12px;
+  font-weight: 720;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.section-caption { color: var(--text-secondary); font-size: 11px; }
+
+.add-speed-dial {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--dial-border);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .11);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 19px;
+  line-height: 1;
+  transition: background .18s ease, transform .18s ease;
+}
+
+.add-speed-dial:hover { background: rgba(255, 255, 255, .22); transform: translateY(-1px); }
+.add-speed-dial:disabled { cursor: default; opacity: .4; transform: none; }
+.add-speed-dial:disabled:hover { background: rgba(255, 255, 255, .11); transform: none; }
+
+.dial-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.speed-dial-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.frequent-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+
+.site-dial {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 58px;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--dial-border);
+  border-radius: 12px;
+  background: var(--dial-background);
+  box-shadow: 0 9px 22px rgba(0, 0, 0, .13), inset 0 1px 0 rgba(255, 255, 255, .18);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  backdrop-filter: blur(20px) saturate(0);
+  -webkit-backdrop-filter: blur(20px) saturate(0);
+  transition: transform .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+
+.site-dial:hover {
+  border-color: rgba(255, 255, 255, .58);
+  background: linear-gradient(135deg, rgba(255, 255, 255, .27), rgba(255, 255, 255, .12));
+  box-shadow: 0 13px 25px rgba(0, 0, 0, .19), inset 0 1px 0 rgba(255, 255, 255, .25);
+  transform: translateY(-2px);
+}
+
+.frequent-grid .site-dial {
+  min-height: 46px;
+  gap: 7px;
+  padding: 8px;
+  border-radius: 11px;
+}
+
+.frequent-grid .dial-monogram {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.frequent-grid .dial-copy { gap: 2px; }
+.frequent-grid .dial-name { font-size: 11px; }
+.frequent-grid .dial-host { font-size: 9px; }
+
+.dial-monogram {
+  display: grid;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, .38);
+  border-radius: 10px;
+  background: var(--dial-monogram);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 3px 10px rgba(0, 0, 0, .18);
+  color: var(--dial-monogram-text);
+  font-size: 14px;
+  font-weight: 760;
+}
+
+.dial-copy { display: grid; min-width: 0; gap: 3px; }
+.dial-name, .dial-host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dial-name { color: var(--text-primary); font-size: 12px; font-weight: 680; }
+.dial-host { color: var(--text-secondary); font-size: 10px; }
+.empty-start-section { grid-column: 1 / -1; padding: 19px; border: 1px dashed var(--dial-border); border-radius: 13px; background: rgba(255, 255, 255, .06); color: var(--text-secondary); font-size: 12px; text-align: center; }
+
+@media (max-width: 680px) {
+  .new-tab-home { padding: 26px 20px; }
+  .current-time { font-size: clamp(58px, 17vw, 92px); }
+  .new-tab-address-form { height: 49px; margin-top: 23px; border-radius: 15px; }
+  .dial-grid, .speed-dial-grid, .frequent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-height: 560px) {
+  .new-tab-home { padding-top: 16px; }
+  .current-time { font-size: 46px; }
+  .new-tab-address-form { margin-top: 12px; }
+  .start-page-sections { margin-top: 14px; }
+}
