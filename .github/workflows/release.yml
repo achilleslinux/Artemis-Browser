@@ -64,8 +64,9 @@ jobs:
             # app whose signature is missing or broken ("app is damaged").
             echo "::notice::No CSC_LINK secret configured; building with an ad-hoc signature."
             unset CSC_LINK CSC_KEY_PASSWORD
+            node -e 'require("fs").writeFileSync("/tmp/artemis-mac-adhoc.json", JSON.stringify({mac:{identity:"-",hardenedRuntime:false}}))'
             CSC_IDENTITY_AUTO_DISCOVERY=false npm run package -- --arm64 --x64 --publish never \
-              --config '{"mac":{"identity":"-","hardenedRuntime":false}}'
+              --config /tmp/artemis-mac-adhoc.json
           fi
 
       - name: Build unsigned iOS package
