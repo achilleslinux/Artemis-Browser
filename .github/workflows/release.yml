@@ -58,11 +58,14 @@ jobs:
           if [ -n "$CSC_LINK" ]; then
             npm run package -- --arm64 --x64 --publish never
           else
-            # Without a Developer ID certificate, sign ad hoc: Apple silicon refuses to run
-            # downloaded apps whose signature is missing or broken ("app is damaged").
+            # An empty CSC_LINK (GitHub leaves the secret blank) is treated as a
+            # certificate path and the build fails with "<repo> not a file".
+            # Drop it and sign ad hoc: Apple silicon refuses to run a downloaded
+            # app whose signature is missing or broken ("app is damaged").
             echo "::notice::No CSC_LINK secret configured; building with an ad-hoc signature."
+            unset CSC_LINK CSC_KEY_PASSWORD
             CSC_IDENTITY_AUTO_DISCOVERY=false npm run package -- --arm64 --x64 --publish never \
-              -c.mac.identity=- -c.mac.hardenedRuntime=false
+              --config '{"mac":{"identity":"-","hardenedRuntime":false}}'
           fi
 
       - name: Build unsigned iOS package
