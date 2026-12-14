@@ -50,13 +50,13 @@ jobs:
       - name: Point update checks at this repository
         run: npm pkg set repository.type=git "repository.url=https://github.com/${GITHUB_REPOSITORY}"
 
-      - name: Build DMG and ZIP (Apple silicon and Intel)
+      - name: Build DMG and ZIP (Apple silicon)
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: |
           if [ -n "$CSC_LINK" ]; then
-            npm run package -- --arm64 --x64 --publish never
+            npm run package -- --arm64 --publish never
           else
             # An empty CSC_LINK (GitHub leaves the secret blank) is treated as a
             # certificate path and the build fails with "<repo> not a file".
@@ -66,7 +66,7 @@ jobs:
             unset CSC_LINK CSC_KEY_PASSWORD
             # A separate --config file replaces package.json, which drops the app
             # name, icon, and artifact names. Override only the signing fields.
-            CSC_IDENTITY_AUTO_DISCOVERY=false npm run package -- --arm64 --x64 --publish never \
+            CSC_IDENTITY_AUTO_DISCOVERY=false npm run package -- --arm64 --publish never \
               --config.mac.identity=- --config.mac.hardenedRuntime=false
           fi
 
@@ -119,8 +119,7 @@ jobs:
 
             | Device | File |
             | --- | --- |
-            | Mac, Apple silicon (M1 and later) | `Artemis-Browser-…-arm64.dmg` |
-            | Mac, Intel | `Artemis-Browser-…-x64.dmg` |
+            | Mac, Apple silicon | `Artemis-Browser-…-arm64.dmg` |
             | iPhone and iPad | `Artemis-Browser-…-iphoneos.ipa` |
 
             On a Mac, open the DMG and drag **Artemis Browser** into Applications. Check for Updates in the app looks at the [releases of this repository](https://github.com/achilleslinux/Artemis-Browser/releases) and downloads the newer DMG.
