@@ -5,6 +5,13 @@ const back = document.querySelector('#back');
 const forward = document.querySelector('#forward');
 const reload = document.querySelector('#reload');
 const home = document.querySelector('#home');
+const copyPage = document.querySelector('#copy-page');
+const pastePage = document.querySelector('#paste-page');
+const screenshotPage = document.querySelector('#screenshot-page');
+const savePage = document.querySelector('#save-page');
+const tabsToggle = document.querySelector('#tabs-toggle');
+const tabEdge = document.querySelector('#tab-edge');
+const loadBar = document.querySelector('#load-bar');
 const newTab = document.querySelector('#new-tab');
 const extensions = document.querySelector('#extensions');
 const appMenu = document.querySelector('#app-menu');
@@ -16,6 +23,7 @@ const controlSections = {
   history: document.querySelector('#history-section'),
   downloads: document.querySelector('#downloads-section'),
   bookmarks: document.querySelector('#bookmarks-section'),
+  notes: document.querySelector('#notes-section'),
   appearance: document.querySelector('#appearance-section'),
   themes: document.querySelector('#themes-section'),
   search: document.querySelector('#search-section'),
@@ -50,6 +58,9 @@ const historySearch = document.querySelector('#history-search');
 const historyList = document.querySelector('#history-list');
 const bookmarksSearch = document.querySelector('#bookmarks-search');
 const bookmarksList = document.querySelector('#bookmarks-list');
+const notesNav = document.querySelector('#notes-nav');
+const notesSearch = document.querySelector('#notes-search');
+const notesList = document.querySelector('#notes-list');
 const downloadsList = document.querySelector('#downloads-list');
 const bookmarksBar = document.querySelector('#bookmarks-bar');
 const bookmarksBarItems = document.querySelector('#bookmarks-bar-items');
@@ -76,8 +87,6 @@ const themeCurrentDetail = document.querySelector('#theme-current-detail');
 const themeColorPresets = document.querySelector('#theme-color-presets');
 const themeCustomColor = document.querySelector('#theme-custom-color');
 const themeGallery = document.querySelector('#theme-gallery');
-const themeWallpapers = document.querySelector('#theme-wallpapers');
-const themeWallpapersCard = document.querySelector('#theme-wallpapers-card');
 const themeFeedback = document.querySelector('#theme-feedback');
 let currentTheme = null;
 
@@ -97,7 +106,7 @@ function render(nextState) {
   const active = activeTab();
   // Keep close-button nodes stable when loading/title events update the strip.
   // Replacing a pressed button between pointerdown and click loses the click.
-  const existing = new Map([...tabStrip.children].map((node) => [node.dataset.tabId, node]));
+  const existing = new Map([...tabStrip.querySelectorAll('.tab')].map((node) => [node.dataset.tabId, node]));
   state.tabs.forEach((tab, index) => {
     const node = existing.get(tab.id) || makeTab(tab);
     existing.delete(tab.id);
@@ -110,13 +119,15 @@ function render(nextState) {
     node.title = tab.title;
     node.querySelector('.tab-title').textContent = tab.title;
     node.querySelector('.tab-close').setAttribute('aria-label', `Close ${tab.title}`);
-    // Only move nodes that are out of place so a pressed tab isn't replaced mid-click.
+    // Keep the new-tab button immediately after the last tab.
     const current = tabStrip.children[index];
-    if (current !== node) tabStrip.insertBefore(node, current || null);
+    if (current !== node) tabStrip.insertBefore(node, current || newTab);
   });
   for (const node of existing.values()) node.remove();
 
   const loading = Boolean(active?.isLoading);
+  syncLoadBar(loading);
+  savePage.disabled = !active || active.isInternal || !active.url;
   addressForm.classList.toggle('loading', loading);
   reload.textContent = loading ? '✕' : '↻';
   reload.classList.toggle('stop', loading);
@@ -185,7 +196,10 @@ function makeTab(tab) {
   });
 
   element.append(dot, title, audio, close);
-  element.addEventListener('click', () => window.artemis.activateTab(tab.id));
+  element.addEventListener('click', () => {
+    window.artemis.activateTab(tab.id);
+    concealVerticalTabs();
+  });
   element.addEventListener('contextmenu', (event) => {
     event.preventDefault();
     window.artemis.tabContextMenu(tab.id);
@@ -198,6 +212,7 @@ function makeTab(tab) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       window.artemis.activateTab(tab.id);
+      concealVerticalTabs();
     }
   });
   close.addEventListener('click', (event) => {
@@ -215,7 +230,10 @@ addressForm.addEventListener('submit', (event) => {
   address.blur();
 });
 
-newTab.addEventListener('click', () => window.artemis.newTab());
+newTab.addEventListener('click', () => {
+  window.artemis.newTab();
+  concealVerticalTabs();
+});
 back.addEventListener('click', () => window.artemis.back());
 forward.addEventListener('click', () => window.artemis.forward());
 reload.addEventListener('click', () => {
@@ -223,6 +241,21 @@ reload.addEventListener('click', () => {
   else window.artemis.reload();
 });
 home.addEventListener('click', () => window.artemis.home());
+copyPage.addEventListener('click', () => flashToolbarAction(copyPage, () => window.artemis.copyPage()));
+pastePage.addEventListener('click', () => flashToolbarAction(pastePage, () => window.artemis.pastePage()));
+screenshotPage.addEventListener('click', () => flashToolbarAction(screenshotPage, () => window.artemis.screenshotPage()));
+savePage.addEventListener('click', () => flashToolbarAction(savePage, () => window.artemis.savePage()));
+tabsToggle.addEventListener('click', () => {
+  if (document.documentElement.dataset.tabsRevealed === 'on') concealVerticalTabs();
+  else revealVerticalTabs();
+});
+tabEdge.addEventListener('mouseenter', revealVerticalTabs);
+tabEdge.addEventListener('mouseleave', scheduleConcealVerticalTabs);
+tabStrip.addEventListener('mouseenter', () => {
+  clearTimeout(hideTabsTimer);
+  if (document.documentElement.dataset.autoHideTabs === 'on') revealVerticalTabs();
+});
+tabStrip.addEventListener('mouseleave', scheduleConcealVerticalTabs);
 extensions.addEventListener('click', () => window.artemis.openControlPage('extensions'));
 appMenu.addEventListener('click', () => {
   const { x, y, width, height } = appMenu.getBoundingClientRect();
@@ -459,20 +492,6 @@ function renderThemes() {
       onSelect: () => window.artemis.setThemeGallery(item.id)
     }))
   );
-  renderWallpapers();
-}
-
-let desktopPictures = null;
-async function renderWallpapers() {
-  desktopPictures ??= await window.artemis.listDesktopPictures();
-  themeWallpapersCard.hidden = !desktopPictures.length;
-  const background = currentTheme?.webStore ? null : currentTheme?.background;
-  themeWallpapers.replaceChildren(...desktopPictures.map((picture) => themeTile({
-    label: picture.name,
-    image: picture.thumbnail,
-    selected: background?.kind === 'image' && background.source === 'macos' && background.name === picture.name,
-    onSelect: () => window.artemis.setThemeWallpaper(picture.file)
-  })));
 }
 
 async function refreshThemes() {
@@ -547,6 +566,7 @@ function selectControlSection(section) {
   if (selected === 'profiles') refreshProfiles();
   if (selected === 'themes') refreshThemes();
   if (selected === 'lock') window.artemis.getLock().then(renderLockSettings);
+  if (selected === 'notes') notesNav.hidden = false;
   currentSection = selected;
   refreshLibrary(selected);
 }
@@ -861,6 +881,7 @@ window.artemis.onFindResult(({ matches, active }) => {
 
 historySearch.addEventListener('input', () => refreshLibrary('history'));
 bookmarksSearch.addEventListener('input', () => refreshLibrary('bookmarks'));
+notesSearch.addEventListener('input', () => refreshLibrary('notes'));
 document.querySelector('#clear-history').addEventListener('click', async () => {
   if (await window.artemis.clearHistory()) refreshLibrary('history');
 });
@@ -891,6 +912,7 @@ function refreshLibrary(kind) {
   if (kind === 'history') window.artemis.listHistory(historySearch.value).then(renderHistory);
   if (kind === 'downloads') window.artemis.listDownloads().then(renderDownloads);
   if (kind === 'bookmarks') window.artemis.listBookmarks(bookmarksSearch.value).then(renderBookmarks);
+  if (kind === 'notes') window.artemis.listNotes(notesSearch.value).then(renderNotes);
 }
 
 function hostOf(url) {
@@ -967,6 +989,24 @@ function renderHistory(entries) {
     nodes.push(row);
   }
   historyList.replaceChildren(...nodes);
+}
+
+const noteKindLabels = { selection: 'Selection', link: 'Link', image: 'Image', video: 'Video', page: 'Page' };
+
+function renderNotes(notes) {
+  if (!notes.length) {
+    notesList.replaceChildren(emptyState(notesSearch.value ? 'No notes match your search.' : 'Right-click a page, link, or selection and choose Add to Note.'));
+    return;
+  }
+  notesList.replaceChildren(...notes.map((note) => {
+    const openURL = note.kind === 'link' || note.kind === 'image' || note.kind === 'video' ? note.url : (note.pageURL || note.url);
+    const where = note.pageTitle || hostOf(note.pageURL || note.url);
+    return siteRow({ url: openURL, title: note.text }, {
+      meta: `${noteKindLabels[note.kind] || 'Note'}${where ? ` · ${where}` : ''} · ${timeFormat.format(note.createdAt)}`,
+      removeLabel: 'Delete note',
+      onRemove: () => window.artemis.removeNote(note.id)
+    });
+  }));
 }
 
 function renderBookmarks(bookmarks) {
@@ -1122,6 +1162,116 @@ function placeAddressBar() {
   }
 }
 
+const TOOLBAR_BUTTON_ORDER = ['copy', 'paste', 'screenshot', 'save', 'home'];
+let tabsRevealed = false;
+let hideTabsTimer;
+let loadBarTimer;
+let shownLoadStyle = null;
+
+function currentLoadStyle() {
+  return ['buffer', 'pill', 'address'].includes(latestAppearance?.loadStyle) ? latestAppearance.loadStyle : 'buffer';
+}
+
+function syncLoadBar(loading) {
+  const style = currentLoadStyle();
+  const styleChanged = shownLoadStyle !== style;
+  shownLoadStyle = style;
+  document.documentElement.dataset.loadStyle = style;
+  if (style === 'buffer') {
+    addressForm.classList.remove('load-active', 'load-done');
+    if (loading) {
+      clearTimeout(loadBarTimer);
+      loadBar.hidden = false;
+      loadBar.classList.remove('done');
+      if (!loadBar.classList.contains('active') || styleChanged) {
+        loadBar.classList.remove('active');
+        requestAnimationFrame(() => loadBar.classList.add('active'));
+      }
+      return;
+    }
+    if (!loadBar.classList.contains('active') && !loadBar.classList.contains('done')) return;
+    loadBar.classList.remove('active');
+    loadBar.classList.add('done');
+    clearTimeout(loadBarTimer);
+    loadBarTimer = setTimeout(() => {
+      loadBar.classList.remove('done');
+      loadBar.hidden = true;
+    }, 560);
+    return;
+  }
+  loadBar.classList.remove('active', 'done');
+  loadBar.hidden = true;
+  if (loading) {
+    clearTimeout(loadBarTimer);
+    addressForm.classList.remove('load-done');
+    if (!addressForm.classList.contains('load-active') || styleChanged) {
+      addressForm.classList.remove('load-active');
+      requestAnimationFrame(() => addressForm.classList.add('load-active'));
+    }
+    return;
+  }
+  if (!addressForm.classList.contains('load-active') && !addressForm.classList.contains('load-done')) return;
+  addressForm.classList.remove('load-active');
+  addressForm.classList.add('load-done');
+  clearTimeout(loadBarTimer);
+  loadBarTimer = setTimeout(() => addressForm.classList.remove('load-done'), 560);
+}
+
+function syncVerticalTabs() {
+  const vertical = document.documentElement.dataset.tabLayout === 'vertical';
+  const auto = vertical && latestAppearance?.autoHideVerticalTabs === true;
+  if (!auto) tabsRevealed = false;
+  document.documentElement.dataset.autoHideTabs = auto ? 'on' : 'off';
+  document.documentElement.dataset.tabsRevealed = auto && tabsRevealed ? 'on' : 'off';
+  tabsToggle.hidden = !auto;
+  tabsToggle.setAttribute('aria-label', tabsRevealed ? 'Hide tabs' : 'Show tabs');
+  tabsToggle.title = tabsRevealed ? 'Hide tabs' : 'Show tabs';
+  tabEdge.hidden = !auto;
+  window.artemis.setSidebarRevealed(auto && tabsRevealed);
+}
+
+function revealVerticalTabs() {
+  if (document.documentElement.dataset.autoHideTabs !== 'on') return;
+  clearTimeout(hideTabsTimer);
+  tabsRevealed = true;
+  syncVerticalTabs();
+}
+
+function concealVerticalTabs() {
+  if (document.documentElement.dataset.autoHideTabs !== 'on') return;
+  clearTimeout(hideTabsTimer);
+  tabsRevealed = false;
+  syncVerticalTabs();
+}
+
+function scheduleConcealVerticalTabs() {
+  if (document.documentElement.dataset.autoHideTabs !== 'on') return;
+  clearTimeout(hideTabsTimer);
+  hideTabsTimer = setTimeout(concealVerticalTabs, 360);
+}
+
+async function flashToolbarAction(button, task) {
+  const title = button.title;
+  let result;
+  try {
+    result = await task();
+  } catch (error) {
+    result = { ok: false, error: error.message };
+  }
+  if (result?.canceled) return;
+  button.classList.remove('confirmed');
+  if (result?.ok === false) button.title = result.error || 'Couldn’t do that';
+  else if (result?.kind === 'selection') button.title = 'Copied';
+  else if (result?.kind === 'url') button.title = 'Copied address';
+  else button.title = button.dataset.doneTitle || 'Done';
+  void button.offsetWidth;
+  button.classList.add('confirmed');
+  setTimeout(() => {
+    button.classList.remove('confirmed');
+    button.title = title;
+  }, 1100);
+}
+
 function applyChromeMetrics(resolved, addressBottom) {
   const root = document.documentElement;
   if (addressBottom && resolved === 'vertical') {
@@ -1159,7 +1309,17 @@ function applyLayoutPreferences(appearance) {
     choice.checked = choice.value === stored;
   });
   document.documentElement.dataset.reduceMotion = appearance.reduceMotion ? 'on' : 'off';
-  home.hidden = appearance.showHomeButton === false;
+  const toolbarButtons = Array.isArray(appearance.toolbarButtons)
+    ? appearance.toolbarButtons
+    : (appearance.showHomeButton === false ? [] : ['home']);
+  document.querySelectorAll('[data-toolbar-button]').forEach((node) => {
+    const selected = toolbarButtons.includes(node.dataset.toolbarButton);
+    if (node.classList.contains('palette-choice')) node.setAttribute('aria-pressed', String(selected));
+    else node.hidden = !selected;
+  });
+  syncVerticalTabs();
+  document.documentElement.dataset.loadStyle = currentLoadStyle();
+  syncLoadBar(addressForm.classList.contains('loading'));
   preferenceControls.forEach((control) => {
     const value = appearance[control.dataset.preference];
     if (control.type === 'checkbox') control.checked = value === true;
@@ -1200,6 +1360,15 @@ preferenceControls.forEach((control) => {
   control.addEventListener('change', async (event) => {
     const value = control.type === 'checkbox' ? control.checked : event.target.value;
     applyLayoutPreferences(await window.artemis.setPreference(control.dataset.preference, value));
+  });
+});
+
+document.querySelectorAll('.palette-choice').forEach((choice) => {
+  choice.addEventListener('click', async () => {
+    const current = new Set(Array.isArray(latestAppearance?.toolbarButtons) ? latestAppearance.toolbarButtons : ['home']);
+    if (current.has(choice.dataset.toolbarButton)) current.delete(choice.dataset.toolbarButton);
+    else current.add(choice.dataset.toolbarButton);
+    applyLayoutPreferences(await window.artemis.setPreference('toolbarButtons', TOOLBAR_BUTTON_ORDER.filter((id) => current.has(id))));
   });
 });
 
@@ -1580,7 +1749,9 @@ window.artemis.getLock().then(applyLock);
 window.artemis.onAppearanceChanged(applyLayoutPreferences);
 window.artemis.onLibraryChanged((kind) => {
   if (kind === 'bookmarks') refreshBookmarkViews();
+  if (kind === 'notes') window.artemis.listNotes().then((notes) => { notesNav.hidden = !notes.length; });
 });
+window.artemis.listNotes().then((notes) => { notesNav.hidden = !notes.length; });
 window.artemis.onLibraryChanged(refreshLibrary);
 window.artemis.onDownloadsChanged(applyDownloadSummary);
 window.artemis.onDownloadStarted(() => {

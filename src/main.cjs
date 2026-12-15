@@ -15,15 +15,25 @@ const HORIZONTAL_TOOLBAR_HEIGHT = 61;
 // Keep in sync with the layout variables in shell.css.
 const VERTICAL_TOOLBAR_HEIGHT = 52;
 const VERTICAL_SIDEBAR_WIDTH = 240;
+const VERTICAL_TAB_EDGE = 12;
 const BOOKMARKS_BAR_HEIGHT = 34;
 const TAB_LAYOUTS = new Set(['horizontal', 'vertical', 'automatic']);
 const ADDRESS_BARS = new Set(['top', 'bottom']);
+const LOAD_STYLES = new Set(['buffer', 'pill', 'address']);
+const TOOLBAR_BUTTONS = ['copy', 'paste', 'screenshot', 'save', 'home'];
 const isBoolean = (value) => typeof value === 'boolean';
+const isToolbarButtons = (value) => Array.isArray(value)
+  && value.length <= TOOLBAR_BUTTONS.length
+  && new Set(value).size === value.length
+  && value.every((id) => TOOLBAR_BUTTONS.includes(id));
 const PREFERENCES = {
   tabLayout: { fallback: 'automatic', valid: (value) => TAB_LAYOUTS.has(value) },
   addressBar: { fallback: 'top', valid: (value) => ADDRESS_BARS.has(value) },
+  loadStyle: { fallback: 'buffer', valid: (value) => LOAD_STYLES.has(value) },
   showBookmarksBar: { fallback: false, valid: isBoolean },
   openBookmarksInNewTab: { fallback: false, valid: isBoolean },
+  autoHideVerticalTabs: { fallback: false, valid: isBoolean },
+  toolbarButtons: { fallback: ['home'], valid: isToolbarButtons },
   showHomeButton: { fallback: true, valid: isBoolean },
   reduceMotion: { fallback: false, valid: isBoolean },
   showClock: { fallback: true, valid: isBoolean },
@@ -50,7 +60,7 @@ const SHARED_SECOND_LEVEL_LABELS = new Set(['ac', 'co', 'com', 'edu', 'go', 'gov
 const NEW_TAB_URL = pathToFileURL(NEW_TAB_FILE).toString();
 const GLASS_OPACITY_MIN = 10;
 const GLASS_OPACITY_MAX = 100;
-const DEFAULT_GLASS_OPACITY = 14;
+const DEFAULT_GLASS_OPACITY = 26;
 const DEFAULT_THEME = 'system';
 const DEFAULT_SEARCH_ENGINE = 'google';
 const SEARCH_ENGINE_URLS = {
@@ -842,6 +852,11 @@ class AppearanceManager {
       for (const [key, { fallback, valid }] of Object.entries(PREFERENCES)) {
         this[key] = valid(stored[key]) ? stored[key] : fallback;
       }
+      if (!Object.hasOwn(stored, 'toolbarButtons')) {
+        this.toolbarButtons = stored.showHomeButton === false ? [] : ['home'];
+        this.showHomeButton = this.toolbarButtons.includes('home');
+      }
+      this.toolbarButtons = TOOLBAR_BUTTONS.filter((id) => this.toolbarButtons.includes(id));
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('Unable to restore Artemis appearance:', error.message);
     }
@@ -872,7 +887,18 @@ class AppearanceManager {
 
   async setPreference(key, value) {
     if (!Object.hasOwn(PREFERENCES, key) || !PREFERENCES[key].valid(value)) return this.snapshot();
-    this[key] = value;
+    if (key === 'toolbarButtons') {
+      this.toolbarButtons = TOOLBAR_BUTTONS.filter((id) => value.includes(id));
+      this.showHomeButton = this.toolbarButtons.includes('home');
+    } else if (key === 'showHomeButton') {
+      this.showHomeButton = value;
+      const picked = new Set(this.toolbarButtons);
+      if (value) picked.add('home');
+      else picked.delete('home');
+      this.toolbarButtons = TOOLBAR_BUTTONS.filter((id) => picked.has(id));
+    } else {
+      this[key] = value;
+    }
     await this.persist();
     for (const context of contexts) context.tabManager.layoutActiveTab();
     sendToAllWindows('appearance:changed', this.snapshot());
@@ -1227,6 +1253,8 @@ function showPageContextMenu(tab, params) {
       { label: 'Print…', enabled: !tab.isInternal, click: printActiveTab }
     ]);
   }
+  const note = noteFromContextMenu(tab, params);
+  if (note) sections.push([{ label: 'Add to Note', click: () => noteManager?.add(note) }]);
   sections.push([{ label: 'Inspect Element', click: () => contents.inspectElement(params.x, params.y) }]);
   const template = sections.flatMap((section, index) => (index ? [{ type: 'separator' }, ...section] : section));
   Menu.buildFromTemplate(template).popup({ window: mainWindow, frame: params.frame || undefined });
@@ -1813,6 +1841,26 @@ class DownloadManager {
     this.changed();
   }
 
+  noteSaved(filePath, url) {
+    let size = 0;
+    try { size = fsSync.statSync(filePath).size; } catch { size = 0; }
+    this.records.unshift({
+      id: crypto.randomUUID(),
+      filename: path.basename(filePath),
+      url: url || pathToFileURL(filePath).toString(),
+      path: filePath,
+      totalBytes: size,
+      receivedBytes: size,
+      bytesPerSecond: 0,
+      state: 'completed',
+      paused: false,
+      startedAt: Date.now()
+    });
+    if (this.records.length > MAX_DOWNLOADS) this.records.length = MAX_DOWNLOADS;
+    if (process.platform === 'darwin') app.dock?.downloadFinished(filePath);
+    this.changed();
+  }
+
   changed() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.flush(), 1000);
@@ -1950,6 +1998,97 @@ class BookmarkManager {
   }
 }
 
+const NOTE_KINDS = new Set(['selection', 'link', 'image', 'video', 'page']);
+
+function noteText(value, limit = 4000) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, limit);
+}
+
+/** Turns a page right-click into the most specific thing that can be kept. */
+function noteFromContextMenu(tab, params) {
+  const pageURL = !tab.isInternal && isSafeBrowserURL(tab.url) ? tab.url : '';
+  const pageTitle = cleanTitle(tab.title);
+  const selection = noteText(params.selectionText);
+  if (selection) return { kind: 'selection', text: selection, url: pageURL, pageURL, pageTitle };
+  if (params.linkURL && isSafeBrowserURL(params.linkURL)) {
+    return { kind: 'link', text: noteText(params.linkText) || params.linkURL, url: params.linkURL, pageURL, pageTitle };
+  }
+  if (params.mediaType === 'image' && isSafeBrowserURL(params.srcURL)) {
+    return { kind: 'image', text: pageTitle || 'Image', url: params.srcURL, pageURL, pageTitle };
+  }
+  if (params.mediaType === 'video' && isSafeBrowserURL(params.srcURL)) {
+    return { kind: 'video', text: pageTitle || 'Video', url: params.srcURL, pageURL, pageTitle };
+  }
+  if (pageURL) return { kind: 'page', text: pageTitle || pageURL, url: pageURL, pageURL, pageTitle };
+  return null;
+}
+
+class NoteManager {
+  constructor(directory) {
+    this.storePath = directory ? path.join(directory, 'notes.json') : null;
+    this.notes = [];
+    this.writeQueue = Promise.resolve();
+  }
+
+  async restore() {
+    if (!this.storePath) return;
+    try {
+      const stored = JSON.parse(await fs.readFile(this.storePath, 'utf8'));
+      if (Array.isArray(stored)) this.notes = stored.map(normaliseStoredNote).filter(Boolean);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('Unable to restore Artemis notes:', error.message);
+    }
+  }
+
+  list(query = '') {
+    const needle = String(query || '').trim().toLowerCase();
+    if (!needle) return this.notes;
+    return this.notes.filter((note) => [note.text, note.url, note.pageURL, note.pageTitle].some((value) => value.toLowerCase().includes(needle)));
+  }
+
+  async add(note) {
+    const cleaned = normaliseStoredNote({ ...note, id: crypto.randomUUID(), createdAt: Date.now() });
+    if (!cleaned) return false;
+    this.notes.unshift(cleaned);
+    if (this.notes.length > 500) this.notes.length = 500;
+    await this.changed();
+    return true;
+  }
+
+  async remove(id) {
+    const next = this.notes.filter((note) => note.id !== id);
+    if (next.length === this.notes.length) return;
+    this.notes = next;
+    await this.changed();
+  }
+
+  async changed() {
+    notifyLibrary('notes');
+    sendMenuState();
+    if (!this.storePath) return;
+    const payload = JSON.stringify(this.notes, null, 2);
+    this.writeQueue = this.writeQueue.then(() => fs.writeFile(this.storePath, payload));
+    return this.writeQueue;
+  }
+}
+
+function normaliseStoredNote(value) {
+  const kind = NOTE_KINDS.has(value?.kind) ? value.kind : null;
+  const text = noteText(value?.text);
+  const url = isSafeBrowserURL(value?.url) ? value.url : '';
+  const pageURL = isSafeBrowserURL(value?.pageURL) ? value.pageURL : '';
+  if (!kind || !text) return null;
+  return {
+    id: typeof value.id === 'string' && value.id ? value.id : crypto.randomUUID(),
+    kind,
+    text,
+    url: url || pageURL,
+    pageURL: pageURL || url,
+    pageTitle: cleanTitle(value?.pageTitle),
+    createdAt: Number.isFinite(value?.createdAt) ? value.createdAt : Date.now()
+  };
+}
+
 function encodeHTML(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -2072,7 +2211,9 @@ function contentInsets(win) {
   const addressBottom = appearanceManager?.addressBar === 'bottom';
   const bookmarks = appearanceManager?.showBookmarksBar ? BOOKMARKS_BAR_HEIGHT : 0;
   const find = findBarOpen ? FIND_BAR_HEIGHT : 0;
-  const left = vertical ? VERTICAL_SIDEBAR_WIDTH : 0;
+  const autoHide = appearanceManager?.autoHideVerticalTabs === true;
+  const revealed = contextForWindow(win)?.verticalTabsRevealed === true;
+  const left = !vertical ? 0 : (!autoHide || revealed) ? VERTICAL_SIDEBAR_WIDTH : VERTICAL_TAB_EDGE;
   if (addressBottom) {
     const toolbar = vertical ? VERTICAL_TOOLBAR_HEIGHT : HORIZONTAL_TOOLBAR_HEIGHT;
     return { top: (vertical ? 0 : TAB_STRIP_HEIGHT) + bookmarks + find, bottom: toolbar, left };
@@ -2174,10 +2315,12 @@ let privacyManager;
 let historyManager;
 let downloadManager;
 let bookmarkManager;
+let noteManager;
 let findBarOpen = false;
 let findQuery = '';
 let menuWindow;
 let menuHiddenAt = 0;
+let menuAnchor = null;
 let controlPageOpen = false;
 let onboardingOpen = false;
 let profileStore;
@@ -2235,7 +2378,7 @@ function sendToProfileWindows(profile, channel, ...args) {
 
 function useContext(context) {
   if (context === currentContext) return;
-  if (currentContext) Object.assign(currentContext, { findBarOpen, findQuery, controlPageOpen, menuHiddenAt, menuWindow });
+  if (currentContext) Object.assign(currentContext, { findBarOpen, findQuery, controlPageOpen, menuHiddenAt, menuAnchor, menuWindow });
   currentContext = context || null;
   if (!context) {
     mainWindow = undefined;
@@ -2245,11 +2388,12 @@ function useContext(context) {
     controlPageOpen = false;
     return;
   }
-  ({ window: mainWindow, tabManager, menuWindow, findBarOpen, findQuery, controlPageOpen, menuHiddenAt } = context);
+  ({ window: mainWindow, tabManager, menuWindow, findBarOpen, findQuery, controlPageOpen, menuHiddenAt, menuAnchor } = context);
   ({
     history: historyManager,
     downloads: downloadManager,
     bookmarks: bookmarkManager,
+    notes: noteManager,
     startPage: startPageManager,
     privacy: privacyManager,
     extensions: extensionManager,
@@ -2403,6 +2547,7 @@ async function loadProfile(id = 'default') {
     history: new HistoryManager(directory),
     downloads: new DownloadManager(browserSession, directory),
     bookmarks: new BookmarkManager(directory),
+    notes: new NoteManager(directory),
     startPage: new StartPageManager(directory),
     privacy: new PrivacyManager(browserSession, directory),
     extensions: new ExtensionManager(browserSession, directory),
@@ -2414,7 +2559,7 @@ async function loadProfile(id = 'default') {
   // The first profile inherits the pane color chosen before themes became per profile.
   await profile.theme.restore({ fallbackColor: isDefault ? appearanceManager?.paneColor : undefined });
   await profile.privacy.restore();
-  await Promise.all([profile.history.restore(), profile.downloads.restore(), profile.bookmarks.restore(), profile.startPage.restore()]);
+  await Promise.all([profile.history.restore(), profile.downloads.restore(), profile.bookmarks.restore(), profile.notes.restore(), profile.startPage.restore()]);
   await profile.extensions.restore();
   loadedProfiles.set(record.id, profile);
   return profile;
@@ -2440,6 +2585,7 @@ async function createEphemeralProfile(parent, { minutes = 0 } = {}) {
     history: new HistoryManager(null),
     downloads: new DownloadManager(browserSession, null),
     bookmarks: parent.bookmarks,
+    notes: parent.notes,
     startPage: parent.startPage,
     privacy: new PrivacyManager(browserSession, null),
     extensions: null,
@@ -2761,7 +2907,7 @@ class LockManager {
 const AUTO_LOCK_CHOICES = [0, 1, 5, 15, 30, 60];
 
 function createWindow(profile, { restore = null } = {}) {
-  const context = { profile, window: null, tabManager: null, menuWindow: null, findBarOpen: false, findQuery: '', controlPageOpen: false, menuHiddenAt: 0 };
+  const context = { profile, window: null, tabManager: null, menuWindow: null, findBarOpen: false, findQuery: '', controlPageOpen: false, menuHiddenAt: 0, menuAnchor: null, verticalTabsRevealed: false };
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -2857,16 +3003,30 @@ function createMenuWindow() {
   menuWindow.on('blur', hideAppMenu);
 }
 
+function placeAppMenu(anchor = menuAnchor) {
+  if (!mainWindow || !menuWindow || menuWindow.isDestroyed() || !anchor) return;
+  const content = mainWindow.getContentBounds();
+  const [width, height] = menuWindow.getSize();
+  const anchorX = Number(anchor.x) || 0;
+  const anchorY = Number(anchor.y) || 0;
+  const anchorWidth = Number(anchor.width) || 0;
+  const anchorHeight = Number(anchor.height) || 0;
+  const right = content.x + anchorX + anchorWidth;
+  const roomBelow = content.height - (anchorY + anchorHeight);
+  const openAbove = appearanceManager?.addressBar === 'bottom' || roomBelow < height + 16;
+  const top = openAbove
+    ? Math.max(content.y + 8, content.y + anchorY - height - 8)
+    : content.y + anchorY + anchorHeight + 8;
+  menuWindow.setPosition(Math.round(Math.max(content.x + 8, right - width)), Math.round(top));
+}
+
 function toggleAppMenu(anchor) {
   if (!mainWindow || !menuWindow || menuWindow.isDestroyed()) return;
   if (menuWindow.isVisible()) return hideAppMenu();
   // The click on the ⋮ button that blurred an open menu should only close it.
   if (Date.now() - menuHiddenAt < 300) return;
-  const content = mainWindow.getContentBounds();
-  const [width] = menuWindow.getSize();
-  const right = content.x + (Number(anchor?.x) || 0) + (Number(anchor?.width) || 0);
-  const top = content.y + (Number(anchor?.y) || 0) + (Number(anchor?.height) || 0) + 6;
-  menuWindow.setPosition(Math.round(Math.max(content.x + 8, right - width)), Math.round(top));
+  menuAnchor = anchor;
+  placeAppMenu(anchor);
   sendMenuState();
   menuWindow.show();
 }
@@ -2891,6 +3051,7 @@ function menuState() {
     canFind: canZoom,
     canBookmark: canZoom && !tab.isInternal,
     isBookmarked: Boolean(tab && !tab.isInternal && bookmarkManager?.has(tab.url)),
+    hasNotes: Boolean(noteManager?.notes.length),
     isFullScreen: Boolean(mainWindow?.isFullScreen()),
     locked: Boolean(lockManager?.locked)
   };
@@ -2974,6 +3135,65 @@ function activeTabRecord() {
   return tabManager?.tabs.get(tabManager.activeTabId);
 }
 
+async function copyActivePage() {
+  const tab = activeTabRecord();
+  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false };
+  const contents = tab.view.webContents;
+  let selected = '';
+  try {
+    selected = await contents.executeJavaScript('String(getSelection())', true);
+  } catch {
+    selected = '';
+  }
+  if (selected) {
+    contents.copy();
+    return { ok: true, kind: 'selection' };
+  }
+  if (tab.isInternal || !tab.url) return { ok: false, error: 'Nothing to copy on this page.' };
+  clipboard.writeText(tab.url);
+  return { ok: true, kind: 'url' };
+}
+
+function pasteActivePage() {
+  const tab = activeTabRecord();
+  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false };
+  const contents = tab.view.webContents;
+  contents.focus();
+  contents.paste();
+  return { ok: true };
+}
+
+async function captureActivePage() {
+  const tab = activeTabRecord();
+  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false, error: 'Nothing to capture.' };
+  const image = await tab.view.webContents.capturePage();
+  if (image.isEmpty()) return { ok: false, error: 'Couldn’t capture this page.' };
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const filePath = downloadManager?.availablePath(`Artemis ${stamp}.png`) || path.join(app.getPath('downloads'), `Artemis ${stamp}.png`);
+  await fs.writeFile(filePath, image.toPNG());
+  downloadManager?.noteSaved(filePath, tab.url || pathToFileURL(filePath).toString());
+  return { ok: true };
+}
+
+async function saveActivePage() {
+  const tab = activeTabRecord();
+  if (!tab || tab.isInternal || tab.view.webContents.isDestroyed()) return { ok: false, error: 'This page can’t be saved.' };
+  const title = String(tab.title || 'page').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'page';
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save Page',
+    defaultPath: path.join(app.getPath('downloads'), `${title}.html`),
+    filters: [{ name: 'Web Page, Complete', extensions: ['html'] }]
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  try {
+    await tab.view.webContents.savePage(result.filePath, 'HTMLComplete');
+  } catch (error) {
+    return { ok: false, error: error.message || 'Couldn’t save this page.' };
+  }
+  downloadManager?.noteSaved(result.filePath, tab.url);
+  return { ok: true };
+}
+
 async function toggleBookmarkForActiveTab() {
   const tab = activeTabRecord();
   if (!tab || tab.isInternal || !bookmarkManager) return false;
@@ -2999,6 +3219,7 @@ const MENU_COMMANDS = {
   history: () => openControlPage('history'),
   downloads: () => openControlPage('downloads'),
   bookmarks: () => openControlPage('bookmarks'),
+  notes: () => openControlPage('notes'),
   'bookmark-tab': () => {
     toggleBookmarkForActiveTab().then(sendMenuState);
   },
@@ -3439,6 +3660,13 @@ ipcMain.on('app-menu:resize', (event, height) => {
   if (!isMenuSender(event)) return;
   const fitted = Math.min(640, Math.max(120, Math.ceil(Number(height) || 0)));
   menuWindow.setSize(MENU_WIDTH, fitted);
+  if (menuWindow.isVisible()) placeAppMenu();
+});
+ipcMain.on('chrome:sidebar-revealed', (event, revealed) => {
+  const context = contextForContents(event.sender);
+  if (!context || context.window.isDestroyed()) return;
+  context.verticalTabsRevealed = revealed === true;
+  runInContext(context, () => context.tabManager.layoutActiveTab());
 });
 ipcMain.on('tabs:zoom-reset', () => setZoom(100));
 ipcMain.on('tabs:open-url', (_event, url, options) => openURLFromLibrary(url, { newTab: options?.newTab === true }));
@@ -3467,6 +3695,8 @@ ipcMain.handle('downloads:summary', () => downloadManager?.summary() || { count:
 ipcMain.handle('downloads:act', (_event, id, action) => downloadManager?.act(id, action));
 ipcMain.handle('downloads:clear', () => downloadManager?.clear());
 ipcMain.on('downloads:open-folder', () => shell.openPath(app.getPath('downloads')));
+ipcMain.handle('notes:list', (_event, query) => noteManager?.list(query) || []);
+ipcMain.handle('notes:remove', (_event, id) => noteManager?.remove(id));
 ipcMain.handle('bookmarks:list', (_event, query) => bookmarkManager?.list(query) || []);
 ipcMain.handle('bookmarks:toggle-active', () => toggleBookmarkForActiveTab());
 ipcMain.handle('bookmarks:rename', (_event, id, title) => bookmarkManager?.rename(id, title));
@@ -3512,6 +3742,10 @@ ipcMain.handle('bookmarks:export', async () => {
   }
 });
 ipcMain.handle('appearance:set-preference', (_event, key, value) => appearanceManager?.setPreference(key, value));
+ipcMain.handle('page:copy', () => copyActivePage());
+ipcMain.handle('page:paste', () => pasteActivePage());
+ipcMain.handle('page:screenshot', () => captureActivePage());
+ipcMain.handle('page:save', () => saveActivePage());
 ipcMain.on('tabs:stop', () => tabManager?.activeContents()?.stop());
 ipcMain.handle('app:about', () => ({
   name: APP_NAME,

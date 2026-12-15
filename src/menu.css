@@ -48,6 +48,7 @@ html, body { margin: 0; background: transparent; overflow: hidden; user-select: 
 hr { height: 1px; margin: 5px 10px; border: 0; background: var(--rule); }
 
 button { font: inherit; color: inherit; }
+.menu-item[hidden] { display: none; }
 .menu-item {
   display: flex;
   align-items: center;

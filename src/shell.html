@@ -12,20 +12,38 @@
     <link rel="stylesheet" href="liquid.css" />
   </head>
   <body>
+    <div id="load-bar" class="load-bar" hidden aria-hidden="true"></div>
+    <div id="tab-edge" class="tab-edge" hidden></div>
     <header class="browser-chrome">
-      <div id="tab-strip" class="tab-strip" aria-label="Tabs"></div>
-      <button id="new-tab" class="icon-button new-tab" type="button" aria-label="New tab" title="New Tab">+</button>
+      <div id="tab-strip" class="tab-strip" aria-label="Tabs">
+        <button id="new-tab" class="icon-button new-tab" type="button" aria-label="New tab" title="New Tab">+</button>
+      </div>
       <div class="toolbar">
         <div class="navigation-controls" aria-label="Navigation controls">
+          <button id="tabs-toggle" class="icon-button tabs-toggle" type="button" hidden aria-label="Show tabs" title="Show tabs">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="4" width="13" height="10" rx="1.6" /><rect x="4" y="8" width="13" height="10" rx="1.6" /></svg>
+          </button>
           <button id="back" class="icon-button" type="button" aria-label="Go back" title="Back">‹</button>
           <button id="forward" class="icon-button" type="button" aria-label="Go forward" title="Forward">›</button>
           <button id="reload" class="icon-button reload" type="button" aria-label="Reload" title="Reload">↻</button>
-          <button id="home" class="icon-button home" type="button" aria-label="Go to home page" title="Home">
+          <button id="copy-page" class="icon-button toolbar-action" type="button" data-toolbar-button="copy" hidden aria-label="Copy" title="Copy">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2" /><path d="M6 15.5V5.5A1.5 1.5 0 0 1 7.5 4H16" /></svg>
+          </button>
+          <button id="paste-page" class="icon-button toolbar-action" type="button" data-toolbar-button="paste" hidden aria-label="Paste" title="Paste">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5h8a1 1 0 0 1 1 1V20H7V6.5a1 1 0 0 1 1-1z" /><path d="M9 5.5V4h6v1.5" /></svg>
+          </button>
+          <button id="screenshot-page" class="icon-button toolbar-action" type="button" data-toolbar-button="screenshot" hidden aria-label="Screenshot" title="Screenshot" data-done-title="Saved">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3" /><circle cx="12" cy="12" r="3" /></svg>
+          </button>
+          <button id="save-page" class="icon-button toolbar-action" type="button" data-toolbar-button="save" hidden aria-label="Save page" title="Save page" data-done-title="Saved">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M5 19h14" /></svg>
+          </button>
+          <button id="home" class="icon-button home toolbar-action" type="button" data-toolbar-button="home" aria-label="Go to home page" title="Home">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" /></svg>
           </button>
         </div>
         <form id="address-form" class="address-form">
-          <span class="site-mark" aria-hidden="true"><span class="site-glyph">✦</span><span class="load-spinner"></span></span>
+          <span class="load-fill" aria-hidden="true"></span>
           <input id="address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Search or enter website" aria-label="Search or enter website" />
           <button id="zoom-indicator" class="zoom-indicator" type="button" hidden title="Reset zoom to 100%">100%</button>
           <button id="bookmark-star" class="bookmark-star" type="button" hidden aria-pressed="false" aria-label="Bookmark this tab" title="Bookmark this tab (⌘D)">
@@ -79,6 +97,7 @@
         <button class="control-nav" data-section="history" type="button">History</button>
         <button class="control-nav" data-section="downloads" type="button">Downloads</button>
         <button class="control-nav" data-section="bookmarks" type="button">Bookmarks</button>
+        <button id="notes-nav" class="control-nav" data-section="notes" type="button" hidden>Notes</button>
         <div class="control-sidebar-heading">SETTINGS</div>
         <button class="control-nav active" data-section="appearance" type="button">Appearance</button>
         <button class="control-nav" data-section="themes" type="button">Themes</button>
@@ -112,6 +131,14 @@
             <button id="clear-downloads" class="secondary-button" type="button">Clear list</button>
           </div>
           <div id="downloads-list" class="library-list" aria-live="polite"></div>
+        </section>
+        <section id="notes-section" class="control-section library-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>Notes.</h1>
+          <div class="library-toolbar">
+            <input id="notes-search" class="library-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search notes" aria-label="Search notes" />
+          </div>
+          <div id="notes-list" class="library-list" aria-live="polite"></div>
         </section>
         <section id="bookmarks-section" class="control-section library-section" hidden>
           <p class="control-eyebrow">LIBRARY</p>
@@ -166,6 +193,16 @@
           </div>
           <div class="settings-card">
             <div>
+              <h2>Auto-hide vertical tabs</h2>
+              <p>Tuck the sidebar away until you move the pointer to the left edge, or press the tabs button. Choosing a tab hides it again.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="autoHideVerticalTabs" aria-label="Auto-hide vertical tabs" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
               <h2>Address bar</h2>
               <p>Keep the address field under the tabs, or move it to the bottom of the window.</p>
             </div>
@@ -182,6 +219,26 @@
           </div>
           <div class="settings-card">
             <div>
+              <h2>Page loading</h2>
+              <p>Buffering draws a bar across the top of the page. Pill fills a capsule in the address field. Full bar fills the whole address field.</p>
+            </div>
+            <fieldset class="theme-picker" data-preference="loadStyle" aria-label="Page loading">
+              <label class="theme-choice">
+                <input type="radio" name="load-style" value="buffer" checked />
+                <span>Buffering</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="load-style" value="pill" />
+                <span>Pill</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="load-style" value="address" />
+                <span>Full bar</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
               <h2>Theme and colors</h2>
               <p>Pick a theme, frame color or New Tab background for this profile.</p>
             </div>
@@ -193,20 +250,23 @@
               <p>Lower values are more translucent. Text and controls stay clear across the full 10–100% range.</p>
             </div>
             <label class="glass-opacity-control" for="glass-opacity">
-              <span id="glass-opacity-value" class="glass-opacity-value">14%</span>
-              <input id="glass-opacity" type="range" min="10" max="100" value="14" step="1" aria-describedby="glass-opacity-help" />
+              <span id="glass-opacity-value" class="glass-opacity-value">26%</span>
+              <input id="glass-opacity" type="range" min="10" max="100" value="26" step="1" aria-describedby="glass-opacity-help" />
               <span id="glass-opacity-help" class="visually-hidden">Adjust the opacity of Artemis glass surfaces.</span>
             </label>
           </div>
-          <div class="settings-card">
+          <div class="settings-card button-palette-card">
             <div>
-              <h2>Show Home button</h2>
-              <p>Keep a Home button next to Reload in the toolbar. ⇧⌘H always takes you home.</p>
+              <h2>Toolbar buttons</h2>
+              <p>Choose the buttons that sit to the left of Home. Home stays at the end of that group. ⇧⌘H still goes home.</p>
             </div>
-            <label class="switch">
-              <input type="checkbox" role="switch" data-preference="showHomeButton" aria-label="Show Home button" />
-              <span aria-hidden="true"></span>
-            </label>
+            <div id="button-palette" class="button-palette" role="group" aria-label="Toolbar buttons">
+              <button class="palette-choice" type="button" data-toolbar-button="copy" aria-pressed="false">Copy</button>
+              <button class="palette-choice" type="button" data-toolbar-button="paste" aria-pressed="false">Paste</button>
+              <button class="palette-choice" type="button" data-toolbar-button="screenshot" aria-pressed="false">Screenshot</button>
+              <button class="palette-choice" type="button" data-toolbar-button="save" aria-pressed="false">Save</button>
+              <button class="palette-choice" type="button" data-toolbar-button="home" aria-pressed="true">Home</button>
+            </div>
           </div>
           <div class="settings-card">
             <div>
@@ -328,13 +388,6 @@
               <p>Hand-tuned gradients, each with its own frame color.</p>
             </div>
             <div id="theme-gallery" class="theme-gallery" role="radiogroup" aria-label="Artemis themes"></div>
-          </div>
-          <div id="theme-wallpapers-card" class="settings-card theme-gallery-card">
-            <div>
-              <h2>macOS wallpapers</h2>
-              <p>Pictures that came with your Mac.</p>
-            </div>
-            <div id="theme-wallpapers" class="theme-gallery" role="radiogroup" aria-label="macOS wallpapers"></div>
           </div>
           <p id="theme-feedback" class="settings-feedback" aria-live="polite"></p>
         </section>

@@ -1,7 +1,7 @@
 // Shared by the main process (validation) and Artemis's trusted pages (rendering).
 (function (root) {
   const COLOR_PRESETS = {
-    graphite: '#8e8e93',
+    graphite: '#c8c8ce',
     blue: '#007aff',
     purple: '#af52de',
     pink: '#ff2d55',

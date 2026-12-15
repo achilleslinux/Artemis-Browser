@@ -7,8 +7,8 @@
   -webkit-app-region: no-drag;
 }
 :root {
-  --glass-opacity: .14;
-  --crystal-tint: 18, 18, 18;
+  --glass-opacity: .26;
+  --crystal-tint: 186, 188, 194;
   --crystal-ink: #f7f7f7;
   --crystal-muted: #d0d0d0;
   --crystal-line: rgba(255,255,255,.38);
@@ -46,7 +46,7 @@
 .browser-chrome::after { width: 75%; height: 240%; top: -140%; left: 3%; border-radius: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.22) 48%, transparent 65%); filter: blur(12px); }
 .tab { border-radius: 12px 12px 0 0; background: rgba(255,255,255,.035); }
 .tab.active { background: linear-gradient(180deg, rgba(255,255,255,.22), transparent 65%), var(--crystal-fill); border-color: var(--crystal-line); box-shadow: var(--crystal-lens); }
-.tab-dot, .site-mark, .tab-close, .glass-opacity-value { color: var(--crystal-ink); }
+.tab-dot, .tab-close, .glass-opacity-value { color: var(--crystal-ink); }
 .tab-close { position: relative; z-index: 2; flex: 0 0 26px; width: 26px; height: 26px; display: grid; place-items: center; -webkit-app-region: no-drag; }
 .icon-button, .secondary-button, .add-speed-dial, .remove-extension {
   background: linear-gradient(160deg, rgba(255,255,255,.18), transparent 56%), var(--crystal-fill);
