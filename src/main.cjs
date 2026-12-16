@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, screen, session, shell, systemPreferences } = require('electron');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
@@ -1523,7 +1523,7 @@ function compareVersions(a, b) {
   return left.prerelease.localeCompare(right.prerelease, undefined, { numeric: true });
 }
 
-/** Checks GitHub Releases for a newer build. Unsigned builds can't self-install, so updates download as a DMG. */
+/** Checks GitHub Releases for a newer build and installs the DMG into the running app. */
 const PAUSE_UPDATE_DAYS = [0, 7, 14, 30, 60];
 
 class UpdateManager {
@@ -1576,10 +1576,13 @@ class UpdateManager {
     this.broadcast();
   }
 
-  check() {
+  check({ install = false } = {}) {
     if (!this.repo) return Promise.resolve(this.snapshot());
     this.checking ||= this.fetchLatest().finally(() => { this.checking = null; });
-    return this.checking;
+    return this.checking.then((snapshot) => {
+      if (install && snapshot.status === 'available' && snapshot.downloadURL) return this.install();
+      return snapshot;
+    });
   }
 
   async fetchLatest() {
@@ -1627,13 +1630,129 @@ class UpdateManager {
     return this.snapshot();
   }
 
-  download() {
-    if (this.state.status !== 'available') return this.snapshot();
-    if (this.state.downloadURL) {
-      mainWindow?.webContents.downloadURL(this.state.downloadURL);
-      this.set({ status: 'downloading' });
-    } else if (this.state.releaseURL) {
-      openTrustedURL(this.state.releaseURL);
+  trustedReleaseURL(url) {
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' && (parsed.hostname === 'github.com' || parsed.hostname.endsWith('.githubusercontent.com'));
+    } catch {
+      return false;
+    }
+  }
+
+  installedAppPath() {
+    if (!app.isPackaged || process.platform !== 'darwin') return null;
+    const bundle = path.resolve(path.dirname(process.execPath), '../../..');
+    return bundle.endsWith('.app') ? bundle : null;
+  }
+
+  async downloadDmg(url) {
+    if (!this.trustedReleaseURL(url)) throw new Error('The update link is not from GitHub.');
+    const response = await net.fetch(url, {
+      headers: { 'User-Agent': `${APP_NAME}/${app.getVersion()}`, Accept: 'application/octet-stream' }
+    });
+    if (!response.ok) throw new Error(`The download failed (${response.status}).`);
+    if (!this.trustedReleaseURL(response.url)) throw new Error('The update link is not from GitHub.');
+    const total = Number(response.headers.get('content-length')) || 0;
+    const dest = path.join(app.getPath('temp'), `Artemis-Browser-${this.state.latestVersion || 'update'}.dmg`);
+    const file = fsSync.createWriteStream(dest);
+    const reader = response.body.getReader();
+    let received = 0;
+    let lastBroadcast = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (!file.write(Buffer.from(value))) await new Promise((resolve) => file.once('drain', resolve));
+      const now = Date.now();
+      if (total && now - lastBroadcast > 200) {
+        lastBroadcast = now;
+        this.set({ status: 'downloading', progress: received / total });
+      }
+    }
+    await new Promise((resolve, reject) => file.end((error) => (error ? reject(error) : resolve())));
+    if (received < 1024 * 1024) {
+      await fs.unlink(dest).catch(() => {});
+      throw new Error('The downloaded update was incomplete.');
+    }
+    return dest;
+  }
+
+  stageInstall(dmgPath, appPath) {
+    const scriptPath = path.join(app.getPath('temp'), 'artemis-install.sh');
+    const logPath = path.join(app.getPath('userData'), 'update-install.log');
+    const script = `#!/bin/bash
+set -u
+pid="$1"
+dmg="$2"
+dest="$3"
+log="$4"
+exec >>"$log" 2>&1
+echo "update start $(date)"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+sleep 0.6
+xattr -dr com.apple.quarantine "$dmg" || true
+mount=$(mktemp -d /tmp/artemis-mount.XXXXXX)
+if ! hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"; then
+  echo "attach failed"
+  exit 1
+fi
+src="$mount/Artemis Browser.app"
+if [ ! -d "$src" ]; then
+  src=$(find "$mount" -maxdepth 3 -name 'Artemis Browser.app' -type d -print -quit)
+fi
+if [ ! -d "$src" ]; then
+  echo "app missing"
+  hdiutil detach "$mount" || true
+  exit 1
+fi
+stage="\${dest}.next"
+rm -rf "$stage"
+if ! ditto "$src" "$stage"; then
+  hdiutil detach "$mount" || true
+  exit 1
+fi
+hdiutil detach "$mount" || true
+rmdir "$mount" || true
+backup="\${dest}.previous"
+rm -rf "$backup"
+if mv "$dest" "$backup" && mv "$stage" "$dest"; then
+  rm -rf "$backup"
+else
+  echo "swap failed"
+  if [ ! -d "$dest" ] && [ -d "$backup" ]; then mv "$backup" "$dest"; fi
+  exit 1
+fi
+xattr -dr com.apple.quarantine "$dest" || true
+rm -f "$dmg"
+open "$dest"
+`;
+    fsSync.writeFileSync(scriptPath, script, { mode: 0o700 });
+    const child = spawn('/bin/bash', [scriptPath, String(process.pid), dmgPath, appPath, logPath], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+  }
+
+  async install() {
+    if (this.installing) return this.snapshot();
+    if (this.state.status !== 'available' || !this.state.downloadURL) return this.snapshot();
+    const appPath = this.installedAppPath();
+    if (!appPath) {
+      this.set({ status: 'available', error: 'Open the installed Artemis app to update it in place.' });
+      return this.snapshot();
+    }
+    this.installing = true;
+    try {
+      this.set({ status: 'downloading', progress: 0, error: null });
+      const dmgPath = await this.downloadDmg(this.state.downloadURL);
+      this.set({ status: 'installing', progress: 1 });
+      this.stageInstall(dmgPath, appPath);
+      quitConfirmed = true;
+      app.quit();
+    } catch (error) {
+      this.installing = false;
+      this.set({ status: 'available', error: error.message || 'Artemis couldn’t install the update.' });
     }
     return this.snapshot();
   }
@@ -4024,7 +4143,7 @@ function installMenu() {
       label: APP_NAME,
       submenu: [
         { label: `About ${APP_NAME}`, click: () => openControlPage('about') },
-        { label: 'Check for Updates…', click: () => { openControlPage('about'); updateManager?.check(); } },
+        { label: 'Check for Updates…', click: () => { openControlPage('about'); updateManager?.check({ install: true }); } },
         { type: 'separator' },
         { label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openControlPage('appearance') },
         { type: 'separator' },
@@ -4234,9 +4353,9 @@ ipcMain.on('tabs:home', returnHome);
 ipcMain.on('tabs:context-menu', (_event, id) => showTabContextMenu(id));
 ipcMain.on('tabs:toggle-mute', (_event, id) => tabManager?.toggleMute(id));
 ipcMain.handle('updates:get', () => updateManager?.snapshot() || { status: 'unconfigured' });
-ipcMain.handle('updates:check', () => updateManager?.check());
+ipcMain.handle('updates:check', () => updateManager?.check({ install: true }));
 ipcMain.handle('updates:pause', (_event, days) => updateManager?.pause(days) || { status: 'unconfigured' });
-ipcMain.handle('updates:download', () => updateManager?.download());
+ipcMain.handle('updates:download', () => updateManager?.install());
 ipcMain.on('updates:open', (_event, kind) => {
   const target = kind === 'issues' ? updateManager?.snapshot().issuesURL : updateManager?.state.releaseURL || updateManager?.snapshot().releasesURL;
   if (target) openTrustedURL(target);

@@ -1597,7 +1597,7 @@ const pauseUpdatesDetail = document.querySelector('#pause-updates-detail');
 
 function renderUpdates(updates) {
   updateState = updates || { status: 'unconfigured' };
-  const { status, currentVersion, latestVersion, checkedAt, error, note, publishedAt, downloadURL } = updateState;
+  const { status, currentVersion, latestVersion, checkedAt, error, note, publishedAt, downloadURL, progress } = updateState;
   const pausedUntil = Date.parse(updateState.pausedUntil || '');
   const paused = pausedUntil > Date.now();
   appMenu.classList.toggle('has-update', status === 'available' && !paused);
@@ -1619,15 +1619,16 @@ function renderUpdates(updates) {
     idle: ['Check for updates', checked || `You’re on version ${currentVersion}.`, 'Check for Updates'],
     checking: ['Checking for updates…', 'Looking for the latest release on GitHub.', 'Checking…'],
     current: ['Artemis is up to date', `${note || `Version ${currentVersion} is the latest.`} ${checked}`.trim(), 'Check Again'],
-    available: [`Artemis ${latestVersion} is available`, `You have ${currentVersion}.${publishedAt ? ` Released ${new Date(publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}.` : ''}`, downloadURL ? `Download ${latestVersion}` : 'View Release'],
-    downloading: [`Downloading Artemis ${latestVersion}…`, 'Open the DMG from Downloads when it finishes, then drag Artemis into Applications.', 'Show Downloads'],
+    available: [`Artemis ${latestVersion} is available`, error || `You have ${currentVersion}.${publishedAt ? ` Released ${new Date(publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}.` : ''}`, downloadURL ? 'Update' : 'View Release'],
+    downloading: [`Downloading Artemis ${latestVersion}…`, progress == null ? 'Downloading the update.' : `Downloaded ${Math.round(progress * 100)}%.`, null],
+    installing: [`Installing Artemis ${latestVersion}…`, 'Artemis will restart when the new version is in place.', null],
     error: ['Couldn’t check for updates', error || 'Check your connection and try again.', 'Try Again']
   }[status] || ['Check for updates', '', 'Check for Updates'];
   document.querySelector('#update-title').textContent = copy[0];
   document.querySelector('#update-detail').textContent = copy[1];
   updatePrimary.hidden = !copy[2];
   updatePrimary.textContent = copy[2] || '';
-  updatePrimary.disabled = status === 'checking';
+  updatePrimary.disabled = status === 'checking' || status === 'downloading' || status === 'installing';
   updateSecondary.hidden = !['available', 'downloading', 'current'].includes(status) || !updateState.releasesURL;
   updateSecondary.textContent = status === 'current' ? 'All releases' : 'Release notes';
 }
@@ -1637,7 +1638,6 @@ pauseUpdates.addEventListener('change', async () => {
 });
 updatePrimary.addEventListener('click', async () => {
   if (updateState.status === 'available') renderUpdates(await window.artemis.downloadUpdate());
-  else if (updateState.status === 'downloading') selectControlSection('downloads');
   else renderUpdates(await window.artemis.checkForUpdates());
 });
 updateSecondary.addEventListener('click', () => window.artemis.openUpdateLink('release'));
