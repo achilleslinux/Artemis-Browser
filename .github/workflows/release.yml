@@ -84,7 +84,6 @@ jobs:
           name: artemis-browser-0.9.0
           path: |
             dist/*.dmg
-            dist/*.zip
             dist/*.ipa
           if-no-files-found: error
 
@@ -116,7 +115,6 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.dmg
-            dist/*.zip
             dist/*.ipa
           body: |
             ## Download

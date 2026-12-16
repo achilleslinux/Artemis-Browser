@@ -17,7 +17,7 @@
     "prepackage": "npm run build:glass",
     "dev": "electron .",
     "start": "electron .",
-    "package": "electron-builder --mac dmg zip",
+    "package": "electron-builder --mac dmg",
     "package:ios": "sh scripts/package-ios.sh"
   },
   "devDependencies": {
@@ -41,8 +41,7 @@
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
       "target": [
-        { "target": "dmg", "arch": ["arm64"] },
-        { "target": "zip", "arch": ["arm64"] }
+        { "target": "dmg", "arch": ["arm64"] }
       ]
     }
   },

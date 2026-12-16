@@ -38,7 +38,7 @@ npm run dev
 npm run package
 ```
 
-`npm run package` builds an Apple silicon DMG and ZIP into `dist/`. Pushing a `v*` tag runs the release workflow, which publishes that DMG and an unsigned iOS package.
+`npm run package` builds an Apple silicon DMG into `dist/`. Pushing a `v*` tag runs the release workflow, which publishes that DMG and an unsigned iOS package.
 
 ## License
 
