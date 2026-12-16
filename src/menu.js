@@ -25,7 +25,11 @@ function render(state) {
   notesItem.hidden = !state.hasNotes;
   fullScreen.setAttribute('aria-label', state.isFullScreen ? 'Exit full screen' : 'Enter full screen');
   about.querySelector('span').textContent = `About ${state.appName}`;
-  window.artemisMenu.resize(menu.getBoundingClientRect().height);
+  reportMenuSize();
+}
+
+function reportMenuSize() {
+  window.artemisMenu.resize(Math.ceil(menu.scrollHeight));
 }
 
 menu.addEventListener('click', (event) => {
@@ -49,4 +53,4 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('blur', () => document.activeElement?.blur());
 window.artemisMenu.onState(render);
 window.artemisMenu.getState().then(render);
-window.artemisMenu.resize(menu.getBoundingClientRect().height);
+reportMenuSize();

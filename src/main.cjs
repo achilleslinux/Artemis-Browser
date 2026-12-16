@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, screen, session, shell, systemPreferences } = require('electron');
 const { execFile } = require('node:child_process');
+const https = require('node:https');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
@@ -8,6 +9,9 @@ const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 const THEMES = require('./themes.js');
 const { AdBlocker } = require('./blocker');
+const { PasswordVault, originOf, fillLogin } = require('./passwords.cjs');
+const { pictureOfTheDay } = require('./daily-wallpaper.cjs');
+const { Studio } = require('./studio.cjs');
 
 const APP_CHROME_HEIGHT = 106;
 const TAB_STRIP_HEIGHT = 45;
@@ -19,7 +23,7 @@ const VERTICAL_TAB_EDGE = 12;
 const BOOKMARKS_BAR_HEIGHT = 34;
 const TAB_LAYOUTS = new Set(['horizontal', 'vertical', 'automatic']);
 const ADDRESS_BARS = new Set(['top', 'bottom']);
-const LOAD_STYLES = new Set(['buffer', 'pill', 'address']);
+const LOAD_STYLES = new Set(['buffer', 'pill', 'address', 'tab']);
 const TOOLBAR_BUTTONS = ['copy', 'paste', 'screenshot', 'save', 'home'];
 const isBoolean = (value) => typeof value === 'boolean';
 const isToolbarButtons = (value) => Array.isArray(value)
@@ -40,6 +44,9 @@ const PREFERENCES = {
   clock24Hour: { fallback: false, valid: isBoolean },
   showSpeedDials: { fallback: true, valid: isBoolean },
   showRecentSites: { fallback: true, valid: isBoolean },
+  dailyWallpaper: { fallback: true, valid: isBoolean },
+  forceDarkPages: { fallback: false, valid: isBoolean },
+  activityDashboard: { fallback: true, valid: isBoolean },
   startupMode: { fallback: 'home', valid: (value) => value === 'home' || value === 'restore' },
   warnBeforeQuit: { fallback: false, valid: isBoolean },
   autoCheckUpdates: { fallback: true, valid: isBoolean }
@@ -50,6 +57,8 @@ const MAX_DOWNLOADS = 200;
 const NEW_TAB_FILE = path.join(__dirname, 'newtab.html');
 const SHELL_FILE = path.join(__dirname, 'shell.html');
 const MENU_FILE = path.join(__dirname, 'menu.html');
+const SUGGEST_FILE = path.join(__dirname, 'suggest.html');
+const PEEK_FILE = path.join(__dirname, 'peek.html');
 const MENU_WIDTH = 300;
 const ZOOM_LEVELS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 const DEFAULT_COOKIE_POLICY = 'allow-all';
@@ -93,10 +102,21 @@ class TabManager {
     this.activeTabId = null;
     this.nextTabId = 1;
     this.attachedTabId = null;
+    this.splitId = null;
+    this.focusedTabId = null;
+    this.spaceTab = new Map();
     this.closedTabs = [];
   }
 
-  createTab(target, { active = true, index, pinned = false } = {}) {
+  spaceId() {
+    return this.context.profile.studio?.activeSpaceId || 'personal';
+  }
+
+  idsInSpace(space = this.spaceId()) {
+    return [...this.tabs.values()].filter((tab) => (tab.spaceId || 'personal') === space).map((tab) => tab.id);
+  }
+
+  createTab(target, { active = true, index, pinned = false, spaceId } = {}) {
     const id = `tab-${this.nextTabId++}`;
     const view = new WebContentsView({
       webPreferences: {
@@ -116,7 +136,9 @@ class TabManager {
       title: 'New Tab',
       url: '',
       isInternal: !target,
-      pinned
+      pinned,
+      spaceId: spaceId || this.spaceId(),
+      attached: false
     };
     this.tabs.set(id, tab);
     if (Number.isInteger(index)) this.moveTab(id, index);
@@ -165,11 +187,14 @@ class TabManager {
     });
     on('did-finish-load', () => {
       adBlocker.paint(contents);
+      installHoverScrollbar(contents);
+      applyForceDark(contents);
       const currentURL = contents.getURL();
       if (currentURL && !tab.isInternal && !this.context.profile.ephemeral) {
         startPageManager?.recordVisit(currentURL, tab.title).catch((error) => {
           console.warn('Unable to record Artemis visit:', error.message);
         });
+        fillSavedLogin(contents, this.context.profile);
       }
     });
     // A navigation that turns into a download never commits; show the page that stayed loaded.
@@ -192,19 +217,26 @@ class TabManager {
     on('audio-state-changed', () => this.emitState());
     on('context-menu', (_event, params) => showPageContextMenu(tab, params));
     on('found-in-page', (_event, result) => {
-      if (findBarOpen && tab.id === this.activeTabId) {
+      if (findBarOpen && tab.id === this.chromeTab()?.id) {
         mainWindow?.webContents.send('find:result', { matches: result.matches, active: result.activeMatchOrdinal });
       }
+    });
+    on('focus', () => {
+      if (tab.id !== this.activeTabId && tab.id !== this.splitId) return;
+      if (this.focusedTabId === tab.id) return;
+      this.focusedTabId = tab.id;
+      this.emitState();
     });
     on('will-navigate', (event, url) => {
       if (!isSafeBrowserURL(url)) event.preventDefault();
     });
     on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
       if (!isInPlace && isMainFrame) {
-        if (findBarOpen && tab.id === this.activeTabId) closeFindBar({ focusPage: false });
+        if (findBarOpen && tab.id === this.chromeTab()?.id) closeFindBar({ focusPage: false });
         tab.isInternal = url === NEW_TAB_URL;
         tab.url = tab.isInternal ? '' : url;
         applyTabBackground(tab);
+        applyForceDark(contents, url);
         this.emitState();
       }
     });
@@ -226,30 +258,107 @@ class TabManager {
       // tab-view mutation until after the deny response has completed, which
       // prevents re-entrant WebContentsView ownership changes.
       queueMicrotask(() => {
-        if (!contents.isDestroyed()) this.createTab(url, { active: true });
+        if (contents.isDestroyed()) return;
+        const partner = this.splitPartner();
+        const inSplit = partner && (tab.id === this.activeTabId || tab.id === partner.id);
+        if (!inSplit) {
+          this.createTab(url, { active: true });
+          return;
+        }
+        const otherId = tab.id === this.activeTabId ? partner.id : this.activeTabId;
+        const other = this.tabs.get(otherId);
+        if (other?.isInternal) {
+          this.navigate(otherId, url);
+          this.focusPane(otherId);
+          return;
+        }
+        this.createTab(url, { active: false, spaceId: tab.spaceId || 'personal' });
       });
       return { action: 'deny' };
     });
   }
 
+  attachView(tab) {
+    if (!tab || tab.attached || this.window.isDestroyed()) return;
+    this.window.contentView.addChildView(tab.view);
+    tab.attached = true;
+  }
+
+  detachView(tab) {
+    const record = typeof tab === 'string' ? this.tabs.get(tab) : tab;
+    if (!record || !record.attached || this.window.isDestroyed()) return;
+    this.window.contentView.removeChildView(record.view);
+    record.attached = false;
+  }
+
+  splitPartner() {
+    const active = this.tabs.get(this.activeTabId);
+    const partner = this.tabs.get(this.splitId);
+    if (!active || !partner || partner.id === active.id) return null;
+    if ((partner.spaceId || 'personal') !== (active.spaceId || 'personal')) return null;
+    return partner;
+  }
+
+  clearSplit() {
+    if (!this.splitId) return;
+    const partnerWasFocused = this.focusedTabId === this.splitId;
+    this.detachView(this.splitId);
+    this.splitId = null;
+    if (partnerWasFocused) this.focusedTabId = this.activeTabId;
+  }
+
+  chromeTab() {
+    const focused = this.tabs.get(this.focusedTabId);
+    if (focused && (!this.splitId || focused.id === this.activeTabId || focused.id === this.splitId)) return focused;
+    return this.tabs.get(this.activeTabId);
+  }
+
+  focusPane(id) {
+    const tab = this.tabs.get(id);
+    if (!tab || (id !== this.activeTabId && id !== this.splitId)) return;
+    const changed = this.focusedTabId !== id;
+    this.focusedTabId = id;
+    if (!tab.view.webContents.isDestroyed() && !tab.view.webContents.isFocused()) tab.view.webContents.focus();
+    if (changed) this.emitState();
+  }
+
+  // A choice made on the new-tab page fills the other pane, so the start page stays put.
+  paneForPick(sender) {
+    const partner = this.splitPartner();
+    if (partner && sender?.isInternal && sender.id === this.activeTabId) return partner.id;
+    return sender?.id || this.chromeTab()?.id;
+  }
+
   activateTab(id) {
     const tab = this.tabs.get(id);
-    if (!tab || this.activeTabId === id) return;
-    if (findBarOpen) closeFindBar({ focusPage: false });
-
-    if (this.attachedTabId) {
-      const previous = this.tabs.get(this.attachedTabId);
-      if (previous) this.window.contentView.removeChildView(previous.view);
+    if (!tab) return;
+    const partner = this.splitPartner();
+    if (partner && (id === this.activeTabId || id === partner.id)) {
+      if (findBarOpen && this.chromeTab()?.id !== id) closeFindBar({ focusPage: false });
+      this.focusPane(id);
+      return;
     }
+    if (this.activeTabId === id) {
+      this.focusPane(id);
+      return;
+    }
+    if (findBarOpen) closeFindBar({ focusPage: false });
+    if (this.splitId) this.clearSplit();
+
+    if (this.attachedTabId && this.attachedTabId !== id) this.detachView(this.attachedTabId);
 
     this.activeTabId = id;
+    this.focusedTabId = id;
+    this.spaceTab.set(tab.spaceId || 'personal', id);
     if (lockManager?.locked) {
       this.attachedTabId = null;
       this.emitState();
       return;
     }
+    this.attachView(tab);
+    const beside = this.splitPartner();
+    if (beside) this.attachView(beside);
     this.attachedTabId = id;
-    this.window.contentView.addChildView(tab.view);
     this.layoutActiveTab();
     tab.view.webContents.focus();
     this.emitState();
@@ -259,26 +368,29 @@ class TabManager {
     const tab = this.tabs.get(id);
     if (!tab) return;
 
-    const orderedTabs = [...this.tabs.keys()];
+    const space = tab.spaceId || 'personal';
+    const orderedTabs = this.idsInSpace(space);
     const index = orderedTabs.indexOf(id);
     const nextId = orderedTabs[index + 1] || orderedTabs[index - 1] || null;
     const wasActive = this.activeTabId === id;
     if (!tab.isInternal && /^https?:/i.test(tab.url)) {
-      this.closedTabs.push({ url: tab.url, index, pinned: tab.pinned });
+      this.closedTabs.push({ url: tab.url, index, pinned: tab.pinned, spaceId: space });
       if (this.closedTabs.length > 25) this.closedTabs.shift();
     }
 
-    if (this.attachedTabId === id) {
-      this.window.contentView.removeChildView(tab.view);
-      this.attachedTabId = null;
-    }
+    const closedPartner = this.splitId === id;
+    if (closedPartner || wasActive) this.clearSplit();
+    this.detachView(tab);
+    if (this.attachedTabId === id) this.attachedTabId = null;
     this.tabs.delete(id);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
 
     if (wasActive) {
       this.activeTabId = null;
       if (nextId) this.activateTab(nextId);
-      else this.createTab();
+      else this.createTab(undefined, { spaceId: space });
+    } else if (closedPartner) {
+      this.layoutActiveTab();
     }
     this.emitState();
   }
@@ -315,7 +427,7 @@ class TabManager {
   }
 
   home() {
-    const tab = this.tabs.get(this.activeTabId);
+    const tab = this.chromeTab();
     if (!tab) return;
     tab.isInternal = true;
     tab.title = 'New Tab';
@@ -327,16 +439,17 @@ class TabManager {
   }
 
   hideActiveTab() {
-    if (!this.attachedTabId) return;
-    const tab = this.tabs.get(this.attachedTabId);
-    if (tab) this.window.contentView.removeChildView(tab.view);
+    this.detachView(this.attachedTabId);
+    this.detachView(this.splitId);
     this.attachedTabId = null;
   }
 
   showActiveTab() {
     const tab = this.tabs.get(this.activeTabId);
     if (!tab || this.attachedTabId || lockManager?.locked) return;
-    this.window.contentView.addChildView(tab.view);
+    this.attachView(tab);
+    const partner = this.splitPartner();
+    if (partner) this.attachView(partner);
     this.attachedTabId = tab.id;
     this.layoutActiveTab();
     tab.view.webContents.focus();
@@ -344,25 +457,35 @@ class TabManager {
 
   layoutActiveTab() {
     const tab = this.tabs.get(this.activeTabId);
-    if (!tab || this.window.isDestroyed()) return;
+    if (!tab || this.window.isDestroyed() || !tab.attached) return;
     const { width, height } = this.window.getContentBounds();
     const { top, bottom, left } = contentInsets(this.window);
-    tab.view.setBounds({
-      x: left,
-      y: top,
-      width: Math.max(0, width - left),
-      height: Math.max(0, height - top - bottom)
-    });
+    const fullWidth = Math.max(0, width - left);
+    const viewHeight = Math.max(0, height - top - bottom);
+    const partner = this.splitPartner();
+    if (!partner?.attached) {
+      tab.view.setBounds({ x: left, y: top, width: fullWidth, height: viewHeight });
+      return;
+    }
+    const gap = 8;
+    const pane = Math.max(0, Math.floor((fullWidth - gap) / 2));
+    tab.view.setBounds({ x: left, y: top, width: pane, height: viewHeight });
+    partner.view.setBounds({ x: left + pane + gap, y: top, width: Math.max(0, fullWidth - pane - gap), height: viewHeight });
   }
 
   activeContents() {
-    return this.tabs.get(this.activeTabId)?.view.webContents;
+    return this.chromeTab()?.view.webContents;
   }
 
   snapshot() {
+    const space = this.spaceId();
+    const visible = [...this.tabs.values()].filter((tab) => (tab.spaceId || 'personal') === space);
     return {
-      activeTabId: this.activeTabId,
-      tabs: [...this.tabs.values()].map((tab) => {
+      activeTabId: visible.some((tab) => tab.id === this.activeTabId) ? this.activeTabId : null,
+      focusedTabId: this.chromeTab()?.id || null,
+      splitTabId: this.splitPartner()?.id || null,
+      spaces: this.context.profile.studio?.chrome() || { spaces: [{ id: 'personal', name: 'Personal', color: 'blue' }], activeSpaceId: 'personal' },
+      tabs: visible.map((tab) => {
         const history = tab.view.webContents.navigationHistory;
         return {
           id: tab.id,
@@ -376,6 +499,7 @@ class TabManager {
           bookmarked: Boolean(tab.url && !tab.isInternal && bookmarkManager?.has(tab.url)),
           isLoading: !tab.view.webContents.isDestroyed() && tab.view.webContents.isLoading(),
           pinned: tab.pinned,
+          split: tab.id === this.splitId,
           audible: !tab.view.webContents.isDestroyed() && tab.view.webContents.isCurrentlyAudible(),
           muted: !tab.view.webContents.isDestroyed() && tab.view.webContents.isAudioMuted()
         };
@@ -390,7 +514,30 @@ class TabManager {
   }
 
   restoreSession(session) {
-    session.tabs.forEach(({ url, pinned }, index) => this.createTab(url || undefined, { active: index === session.activeIndex, pinned }));
+    const tabs = Array.isArray(session?.tabs) ? session.tabs : [];
+    if (!tabs.length) {
+      this.createTab();
+      return;
+    }
+    const active = Math.max(0, Math.min(session.activeIndex || 0, tabs.length - 1));
+    const activeSpace = tabs[active]?.spaceId || this.spaceId();
+    if (this.context.profile.studio && this.context.profile.studio.spaces.some((space) => space.id === activeSpace)) {
+      this.context.profile.studio.activeSpaceId = activeSpace;
+    }
+    tabs.forEach((tab, index) => {
+      const open = () => {
+        if (this.window.isDestroyed()) return;
+        const spaceId = tab.spaceId || 'personal';
+        const known = this.context.profile.studio?.spaces.some((space) => space.id === spaceId);
+        this.createTab(tab.url || undefined, {
+          active: index === active,
+          pinned: Boolean(tab.pinned),
+          spaceId: known ? spaceId : this.spaceId()
+        });
+      };
+      if (index === active) open();
+      else setTimeout(open, 60 + Math.abs(index - active) * 35);
+    });
   }
 
   indexOf(id) {
@@ -398,36 +545,95 @@ class TabManager {
   }
 
   moveTab(id, index) {
-    const ids = [...this.tabs.keys()].filter((key) => key !== id);
-    ids.splice(Math.max(0, Math.min(index, ids.length)), 0, id);
-    this.tabs = new Map(ids.map((key) => [key, this.tabs.get(key)]));
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    const space = tab.spaceId || 'personal';
+    const mine = this.idsInSpace(space).filter((key) => key !== id);
+    mine.splice(Math.max(0, Math.min(index, mine.length)), 0, id);
+    const others = [...this.tabs.values()].filter((other) => other.id !== id && (other.spaceId || 'personal') !== space);
+    const ordered = [...others, ...mine.map((key) => this.tabs.get(key))];
+    this.tabs = new Map(ordered.map((entry) => [entry.id, entry]));
   }
 
   keepPinnedFirst() {
-    const tabs = [...this.tabs.values()];
-    this.tabs = new Map([...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)].map((tab) => [tab.id, tab]));
+    const groups = new Map();
+    for (const tab of this.tabs.values()) {
+      const space = tab.spaceId || 'personal';
+      if (!groups.has(space)) groups.set(space, []);
+      groups.get(space).push(tab);
+    }
+    const ordered = [];
+    for (const group of groups.values()) ordered.push(...group.filter((tab) => tab.pinned), ...group.filter((tab) => !tab.pinned));
+    this.tabs = new Map(ordered.map((tab) => [tab.id, tab]));
   }
 
   reopenClosedTab() {
     const closed = this.closedTabs.pop();
-    if (closed) this.createTab(closed.url, { index: closed.index, pinned: closed.pinned });
+    if (closed) this.createTab(closed.url, { index: closed.index, pinned: closed.pinned, spaceId: closed.spaceId || this.spaceId() });
   }
 
   duplicateTab(id = this.activeTabId) {
     const tab = this.tabs.get(id);
-    if (tab) this.createTab(tab.isInternal ? undefined : tab.url, { index: this.indexOf(id) + 1, pinned: tab.pinned });
+    if (!tab) return;
+    const local = this.idsInSpace(tab.spaceId).indexOf(id);
+    this.createTab(tab.isInternal ? undefined : tab.url, { index: local + 1, pinned: tab.pinned, spaceId: tab.spaceId || 'personal' });
   }
 
   togglePin(id = this.activeTabId) {
     const tab = this.tabs.get(id);
     if (!tab) return;
     tab.pinned = !tab.pinned;
-    if (!tab.pinned) {
-      const lastPinned = [...this.tabs.values()].filter((other) => other.pinned).length;
-      this.moveTab(id, lastPinned);
-    }
     this.keepPinnedFirst();
     this.emitState();
+  }
+
+  splitWith(id = this.activeTabId) {
+    const tab = this.tabs.get(id);
+    const active = this.tabs.get(this.activeTabId);
+    if (!tab || !active) return;
+    if (this.splitId && (id === this.activeTabId || id === this.splitId)) {
+      this.clearSplit();
+      this.layoutActiveTab();
+      this.emitState();
+      return;
+    }
+    if ((tab.spaceId || 'personal') !== (active.spaceId || 'personal')) {
+      this.activateTab(id);
+      this.splitWith(this.activeTabId);
+      return;
+    }
+    this.clearSplit();
+    if (tab.id === active.id) {
+      const others = this.idsInSpace(active.spaceId).filter((other) => other !== active.id);
+      this.splitId = others[0] || this.createTab(undefined, { active: false, spaceId: active.spaceId || 'personal' });
+    } else {
+      this.splitId = tab.id;
+    }
+    const partner = this.splitPartner();
+    if (partner) this.attachView(partner);
+    this.layoutActiveTab();
+    this.emitState();
+  }
+
+  focusSpace(id, { force = false } = {}) {
+    const studio = this.context.profile.studio;
+    if (!studio?.spaces.some((space) => space.id === id)) return;
+    const changed = studio.activeSpaceId !== id;
+    if (!changed && !force && this.idsInSpace(id).includes(this.activeTabId) && this.attachedTabId === this.activeTabId) {
+      this.emitState();
+      return;
+    }
+    studio.activeSpaceId = id;
+    if (changed) studio.persist();
+    this.clearSplit();
+    const remembered = this.spaceTab.get(id);
+    for (const tab of this.tabs.values()) this.detachView(tab);
+    this.attachedTabId = null;
+    const mine = this.idsInSpace(id);
+    this.activeTabId = null;
+    if (mine.includes(remembered)) this.activateTab(remembered);
+    else if (mine.length) this.activateTab(mine[0]);
+    else this.createTab(undefined, { spaceId: id });
   }
 
   toggleMute(id = this.activeTabId) {
@@ -438,23 +644,26 @@ class TabManager {
   }
 
   closeOtherTabs(id) {
-    for (const tab of [...this.tabs.values()]) if (tab.id !== id && !tab.pinned) this.closeTab(tab.id);
-    this.activateTab(id);
+    const space = this.tabs.get(id)?.spaceId || 'personal';
+    for (const tab of [...this.tabs.values()]) {
+      if (tab.id !== id && !tab.pinned && (tab.spaceId || 'personal') === space) this.closeTab(tab.id);
+    }
+    if (this.tabs.has(id)) this.activateTab(id);
   }
 
   closeTabsToRight(id) {
-    const ids = [...this.tabs.keys()];
+    const ids = this.idsInSpace(this.tabs.get(id)?.spaceId);
     for (const other of ids.slice(ids.indexOf(id) + 1)) this.closeTab(other);
   }
 
   selectRelative(delta) {
-    const ids = [...this.tabs.keys()];
+    const ids = this.idsInSpace();
     if (ids.length < 2) return;
     this.activateTab(ids[(ids.indexOf(this.activeTabId) + delta + ids.length) % ids.length]);
   }
 
   selectNumber(number) {
-    const ids = [...this.tabs.keys()];
+    const ids = this.idsInSpace();
     const id = number === 9 ? ids.at(-1) : ids[number - 1];
     if (id) this.activateTab(id);
   }
@@ -900,6 +1109,7 @@ class AppearanceManager {
       this[key] = value;
     }
     await this.persist();
+    if (key === 'forceDarkPages') applyForceDarkToOpenPages();
     for (const context of contexts) context.tabManager.layoutActiveTab();
     sendToAllWindows('appearance:changed', this.snapshot());
     this.notifyTabs();
@@ -1264,15 +1474,16 @@ function showTabContextMenu(id) {
   const tab = tabManager?.tabs.get(id);
   if (!tab || !mainWindow) return;
   const contents = tab.view.webContents;
-  const ids = [...tabManager.tabs.keys()];
+  const ids = tabManager.idsInSpace(tab.spaceId);
   const index = ids.indexOf(id);
-  const others = [...tabManager.tabs.values()].filter((other) => other.id !== id && !other.pinned);
+  const others = [...tabManager.tabs.values()].filter((other) => other.id !== id && !other.pinned && (other.spaceId || 'personal') === (tab.spaceId || 'personal'));
   const menu = Menu.buildFromTemplate([
-    { label: 'New Tab to the Right', click: () => { if (controlPageOpen) closeControlPage(); tabManager.createTab(undefined, { index: index + 1 }); } },
+    { label: 'New Tab to the Right', click: () => { if (controlPageOpen) closeControlPage(); tabManager.createTab(undefined, { index: tabManager.idsInSpace(tab.spaceId).indexOf(id) + 1, spaceId: tab.spaceId }); } },
     { type: 'separator' },
     { label: 'Reload', click: () => contents.reload() },
     { label: 'Duplicate', click: () => tabManager.duplicateTab(id) },
     { label: tab.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => tabManager.togglePin(id) },
+    { label: tabManager.splitId === id || (tabManager.activeTabId === id && tabManager.splitId) ? 'Close Split View' : 'Split View', click: () => tabManager.splitWith(id) },
     { label: contents.isAudioMuted() ? 'Unmute Site' : 'Mute Site', click: () => tabManager.toggleMute(id) },
     { type: 'separator' },
     { label: 'Close Tab', click: () => closeActiveTab(id) },
@@ -1463,7 +1674,9 @@ class SessionManager {
     try {
       const stored = JSON.parse(await fs.readFile(this.storePath, 'utf8'));
       const tabs = (Array.isArray(stored.tabs) ? stored.tabs : [])
-        .map((entry) => (typeof entry === 'string' ? { url: entry, pinned: false } : { url: String(entry?.url || ''), pinned: entry?.pinned === true }))
+        .map((entry) => (typeof entry === 'string'
+          ? { url: entry, pinned: false, spaceId: 'personal' }
+          : { url: String(entry?.url || ''), pinned: entry?.pinned === true, spaceId: /^[a-z0-9-]{1,40}$/.test(entry?.spaceId) ? entry.spaceId : 'personal' }))
         .filter(({ url }) => url === '' || /^https?:/i.test(url));
       if (!tabs.length) return null;
       const activeIndex = Number.isInteger(stored.activeIndex) && stored.activeIndex < tabs.length ? stored.activeIndex : 0;
@@ -1476,7 +1689,11 @@ class SessionManager {
   schedule(manager) {
     const tabs = [...manager.tabs.values()];
     this.pending = {
-      tabs: tabs.map((tab) => ({ url: tab.isInternal || !/^https?:/i.test(tab.url) ? '' : tab.url, pinned: tab.pinned })),
+      tabs: tabs.map((tab) => ({
+        url: tab.isInternal || !/^https?:/i.test(tab.url) ? '' : tab.url,
+        pinned: tab.pinned,
+        spaceId: tab.spaceId || 'personal'
+      })),
       activeIndex: Math.max(0, tabs.findIndex((tab) => tab.id === manager.activeTabId))
     };
     clearTimeout(this.timer);
@@ -1636,6 +1853,72 @@ function registrableHost(hostname) {
 /**
  * Browsing history, newest first. Writes are batched because pages navigate often.
  */
+const ACTIVITY_RANGES = new Set(['day', 'month', 'half', 'year', 'life']);
+
+function activityRangeStart(range) {
+  const now = new Date();
+  if (range === 'life') return 0;
+  if (range === 'month') return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  if (range === 'half') return new Date(now.getFullYear(), now.getMonth() - 6, now.getDate()).getTime();
+  if (range === 'year') return new Date(now.getFullYear(), 0, 1).getTime();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+
+function websiteOf(url) {
+  let host = '';
+  try { host = new URL(url).hostname.replace(/\.$/, '').replace(/^www\./, '').toLowerCase(); } catch { return ''; }
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length >= 3 && parts.at(-1).length === 2 && SHARED_SECOND_LEVEL_LABELS.has(parts.at(-2))) return parts.slice(-3).join('.');
+  if (parts.length >= 2) return parts.slice(-2).join('.');
+  return host;
+}
+
+function googleSuggestions(query) {
+  const text = String(query || '').trim().slice(0, 200);
+  if (text.length < 2) return Promise.resolve([]);
+  const target = `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(text)}`;
+  return new Promise((resolve) => {
+    const request = https.get(target, {
+      headers: { 'User-Agent': 'ArtemisBrowser/0.9.0', Accept: 'application/json' },
+      timeout: 2500
+    }, (response) => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        resolve([]);
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      response.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 100000) {
+          request.destroy();
+          resolve([]);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        try {
+          const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const list = Array.isArray(payload?.[1]) ? payload[1] : [];
+          resolve(list
+            .filter((item) => typeof item === 'string' && item.trim())
+            .slice(0, 6)
+            .map((title) => ({ kind: 'search', title: title.trim().slice(0, 200), url: '', detail: 'Google' })));
+        } catch {
+          resolve([]);
+        }
+      });
+    });
+    request.on('error', () => resolve([]));
+    request.on('timeout', () => {
+      request.destroy();
+      resolve([]);
+    });
+  });
+}
+
 class HistoryManager {
   constructor(directory = app.getPath('userData')) {
     this.storePath = storeFile(directory, 'history.json');
@@ -1674,6 +1957,61 @@ class HistoryManager {
     if (!entry || !cleaned || entry.title === cleaned) return;
     entry.title = cleaned;
     this.changed();
+  }
+
+  suggest(query) {
+    const needle = String(query || '').trim().toLowerCase().slice(0, 200);
+    if (!needle) return [];
+    const hits = new Map();
+    for (let index = 0; index < this.entries.length; index += 1) {
+      const entry = this.entries[index];
+      const title = entry.title || '';
+      const url = entry.url || '';
+      let host = '';
+      try { host = new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch { continue; }
+      const titleText = title.toLowerCase();
+      const urlText = url.toLowerCase();
+      if (!titleText.includes(needle) && !host.includes(needle) && !urlText.includes(needle)) continue;
+      const rank = host.startsWith(needle) ? 80 : titleText.startsWith(needle) ? 60 : host.includes(needle) ? 40 : titleText.includes(needle) ? 30 : 12;
+      const recency = Math.max(0, 24 - index / 25);
+      const existing = hits.get(url);
+      if (existing) {
+        existing.score += 4;
+        if (entry.visitedAt > existing.visitedAt) {
+          existing.visitedAt = entry.visitedAt;
+          existing.title = title;
+        }
+      } else if (hits.size < 40) {
+        hits.set(url, { title, url, detail: host, score: rank + recency, visitedAt: entry.visitedAt });
+      }
+    }
+    return [...hits.values()]
+      .sort((a, b) => b.score - a.score || b.visitedAt - a.visitedAt)
+      .slice(0, 6)
+      .map(({ title, url, detail }) => ({ kind: 'history', title, url, detail }));
+  }
+
+  activity(range) {
+    const start = activityRangeStart(range);
+    const counts = new Map();
+    let total = 0;
+    for (const entry of this.entries) {
+      if (start && entry.visitedAt < start) continue;
+      const site = websiteOf(entry.url);
+      if (!site) continue;
+      counts.set(site, (counts.get(site) || 0) + 1);
+      total += 1;
+    }
+    const sites = [...counts.entries()]
+      .map(([site, visits]) => ({ site, visits }))
+      .sort((a, b) => b.visits - a.visits || a.site.localeCompare(b.site))
+      .slice(0, 12);
+    const max = sites[0]?.visits || 1;
+    return {
+      range: ACTIVITY_RANGES.has(range) ? range : 'day',
+      total,
+      sites: sites.map((site) => ({ ...site, share: site.visits / max }))
+    };
   }
 
   list(query = '') {
@@ -2292,6 +2630,103 @@ class WallpaperManager {
   }
 }
 
+/** One freely licensed Commons photo per local day, cached so Home does not download it again. */
+class DailyWallpaper {
+  constructor() {
+    this.directory = path.join(app.getPath('userData'), 'Daily');
+    this.metaPath = path.join(this.directory, 'wallpaper.json');
+    this.imagePath = path.join(this.directory, 'wallpaper.jpg');
+    this.memory = null;
+    this.loading = null;
+    this.failedUntil = 0;
+  }
+
+  day() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+
+  present(record, image) {
+    return {
+      enabled: true,
+      day: record.day,
+      title: record.title || '',
+      credit: record.credit || '',
+      license: record.license || '',
+      page: record.page || '',
+      image: `data:image/jpeg;base64,${image.toString('base64')}`
+    };
+  }
+
+  async readCache(day) {
+    const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
+    if (meta?.day !== day || typeof meta.page !== 'string' || !meta.page.startsWith('https://commons.wikimedia.org/')) return null;
+    const image = await fs.readFile(this.imagePath);
+    if (!image.length) return null;
+    return this.present(meta, image);
+  }
+
+  async snapshot() {
+    if (appearanceManager?.dailyWallpaper === false) return { enabled: false };
+    const day = this.day();
+    if (this.memory?.day === day && (this.memory.image || this.failedUntil > Date.now())) return this.memory;
+    if (!this.loading) {
+      this.loading = this.load(day).finally(() => {
+        this.loading = null;
+      });
+    }
+    return this.loading;
+  }
+
+  async load(day) {
+    try {
+      const cached = await this.readCache(day);
+      if (cached) {
+        this.memory = cached;
+        return cached;
+      }
+    } catch {
+      // The day's picture has not been saved yet.
+    }
+    try {
+      const picture = await pictureOfTheDay(day);
+      const source = nativeImage.createFromBuffer(picture.buffer);
+      if (source.isEmpty()) throw new Error('Picture of the day could not be decoded.');
+      const fitted = source.getSize().width > 1600 ? source.resize({ width: 1600 }) : source;
+      const jpeg = fitted.toJPEG(78);
+      const record = {
+        day,
+        title: picture.title,
+        credit: picture.credit,
+        license: picture.license,
+        page: picture.page
+      };
+      await fs.mkdir(this.directory, { recursive: true });
+      await fs.writeFile(this.imagePath, jpeg);
+      await fs.writeFile(this.metaPath, JSON.stringify(record));
+      this.memory = this.present(record, jpeg);
+      return this.memory;
+    } catch (error) {
+      console.warn('Unable to load the daily Home photo:', error.message);
+      this.failedUntil = Date.now() + 10 * 60 * 1000;
+      try {
+        const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
+        const image = await fs.readFile(this.imagePath);
+        if (image.length && meta?.page?.startsWith('https://commons.wikimedia.org/')) {
+          const shown = this.present(meta, image);
+          shown.day = day;
+          this.memory = shown;
+          return shown;
+        }
+      } catch {
+        // No earlier photo to show.
+      }
+      this.memory = { enabled: true, image: null, day };
+      return this.memory;
+    }
+  }
+}
+
 // Websites assume Chromium's default white canvas; only the Home page is see-through.
 function applyTabBackground(tab) {
   tab.view.setBackgroundColor(tab.isInternal ? '#00000000' : '#ffffff');
@@ -2310,6 +2745,7 @@ let appearanceManager;
 let sessionManager;
 let updateManager;
 let wallpaperManager;
+let dailyWallpaper;
 let startPageManager;
 let privacyManager;
 let historyManager;
@@ -2339,15 +2775,20 @@ let lastFocusedContext = null;
 
 function contextForWindow(window) {
   for (const context of contexts) {
-    if (context.window === window || context.menuWindow === window) return context;
+    if (context.window === window || context.menuWindow === window || context.suggestWindow === window) return context;
   }
   return null;
 }
 
 function contextForContents(contents) {
   for (const context of contexts) {
-    if (context.window.webContents === contents || context.menuWindow?.webContents === contents) return context;
+    if (context.window.webContents === contents || context.menuWindow?.webContents === contents || context.suggestWindow?.webContents === contents) return context;
     if ([...context.tabManager.tabs.values()].some((tab) => tab.view.webContents === contents)) return context;
+    if (context.guests) {
+      for (const guest of context.guests.values()) {
+        if (!guest.window.isDestroyed() && (guest.window.webContents === contents || guest.view.webContents === contents)) return context;
+      }
+    }
   }
   return null;
 }
@@ -2441,7 +2882,7 @@ for (const method of ['on', 'handle']) {
 const LOCKED_CHANNELS = new Set([
   'lock:get', 'lock:unlock', 'lock:reset', 'window:info', 'window:title-bar-double-click', 'appearance:get',
   'tabs:list', 'onboarding:state', 'updates:get', 'downloads:summary', 'app:about', 'privacy:get',
-  'start-page:get', 'wallpaper:get', 'theme:get'
+  'start-page:get', 'wallpaper:get', 'home:wallpaper', 'home:shield', 'theme:get'
 ]);
 
 const PROFILE_COLORS = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'graphite'];
@@ -2548,6 +2989,8 @@ async function loadProfile(id = 'default') {
     downloads: new DownloadManager(browserSession, directory),
     bookmarks: new BookmarkManager(directory),
     notes: new NoteManager(directory),
+    passwords: new PasswordVault(directory),
+    studio: new Studio(directory),
     startPage: new StartPageManager(directory),
     privacy: new PrivacyManager(browserSession, directory),
     extensions: new ExtensionManager(browserSession, directory),
@@ -2557,11 +3000,22 @@ async function loadProfile(id = 'default') {
   profile.theme = new ThemeManager(profile);
   profile.extensions.theme = profile.theme;
   // The first profile inherits the pane color chosen before themes became per profile.
-  await profile.theme.restore({ fallbackColor: isDefault ? appearanceManager?.paneColor : undefined });
-  await profile.privacy.restore();
-  await Promise.all([profile.history.restore(), profile.downloads.restore(), profile.bookmarks.restore(), profile.notes.restore(), profile.startPage.restore()]);
-  await profile.extensions.restore();
+  await Promise.all([
+    profile.theme.restore({ fallbackColor: isDefault ? appearanceManager?.paneColor : undefined }),
+    profile.privacy.restore(),
+    profile.history.restore(),
+    profile.downloads.restore(),
+    profile.bookmarks.restore(),
+    profile.notes.restore(),
+    profile.startPage.restore(),
+    profile.passwords.restore(),
+    Promise.resolve(profile.studio.restore())
+  ]);
   loadedProfiles.set(record.id, profile);
+  // Extensions load after the window is up. Each one starts its own renderer.
+  profile.extensions.restore().catch((error) => {
+    console.warn('Unable to restore Artemis extensions:', error.message);
+  });
   return profile;
 }
 
@@ -2586,6 +3040,8 @@ async function createEphemeralProfile(parent, { minutes = 0 } = {}) {
     downloads: new DownloadManager(browserSession, null),
     bookmarks: parent.bookmarks,
     notes: parent.notes,
+    passwords: null,
+    studio: Studio.memoryFrom(parent.studio),
     startPage: parent.startPage,
     privacy: new PrivacyManager(browserSession, null),
     extensions: null,
@@ -2819,6 +3275,11 @@ class LockManager {
   lock() {
     if (!this.enabled || this.locked) return this.snapshot();
     this.locked = true;
+    for (const profile of loadedProfiles.values()) {
+      if (!profile.passwords?.enabled || profile.passwords.locked) continue;
+      profile.passwords.lock();
+      publishPasswords(profile);
+    }
     for (const context of [...contexts]) {
       runInContext(context, () => {
         hideAppMenu();
@@ -2907,12 +3368,13 @@ class LockManager {
 const AUTO_LOCK_CHOICES = [0, 1, 5, 15, 30, 60];
 
 function createWindow(profile, { restore = null } = {}) {
-  const context = { profile, window: null, tabManager: null, menuWindow: null, findBarOpen: false, findQuery: '', controlPageOpen: false, menuHiddenAt: 0, menuAnchor: null, verticalTabsRevealed: false };
+  const context = { profile, window: null, tabManager: null, menuWindow: null, suggestWindow: null, guests: new Map(), findBarOpen: false, findQuery: '', controlPageOpen: false, menuHiddenAt: 0, menuAnchor: null, verticalTabsRevealed: false };
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 760,
     minHeight: 520,
+    show: false,
     title: APP_NAME,
     backgroundColor: '#00000000',
     transparent: true,
@@ -2933,14 +3395,22 @@ function createWindow(profile, { restore = null } = {}) {
   contexts.add(context);
   lastFocusedContext = context;
   useContext(context);
+  const showWindow = () => {
+    if (!window.isDestroyed() && !window.isVisible()) window.show();
+  };
+  window.once('ready-to-show', showWindow);
   window.loadFile(SHELL_FILE);
-  window.webContents.once('did-finish-load', () => sendWindowInfo(context));
+  window.webContents.once('did-finish-load', () => {
+    showWindow();
+    sendWindowInfo(context);
+  });
   updateWindowTitle(context);
   if (restore?.tabs.length) tabManager.restoreSession(restore);
   else tabManager.createTab();
   if (onboardingOpen) tabManager.hideActiveTab();
   createMenuWindow();
   context.menuWindow = menuWindow;
+  createSuggestWindow(context);
   window.on('focus', () => {
     lastFocusedContext = context;
     useContext(context);
@@ -2951,9 +3421,14 @@ function createWindow(profile, { restore = null } = {}) {
   }));
   window.on('move', () => runInContext(context, hideAppMenu));
   window.on('closed', () => {
+    for (const guest of [...context.guests.values()]) {
+      if (!guest.window.isDestroyed()) guest.window.destroy();
+    }
+    context.guests.clear();
     for (const tab of context.tabManager.tabs.values()) {
       if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     }
+    if (context.suggestWindow && !context.suggestWindow.isDestroyed()) context.suggestWindow.destroy();
     contexts.delete(context);
     if (currentContext === context) {
       currentContext = null;
@@ -2964,6 +3439,105 @@ function createWindow(profile, { restore = null } = {}) {
   return context;
 }
 
+function layoutGuest(guest) {
+  if (!guest || guest.window.isDestroyed()) return;
+  const [width, height] = guest.window.getContentSize();
+  guest.view.setBounds({ x: 0, y: 44, width, height: Math.max(0, height - 44) });
+}
+
+function openGuest(context, kind, url) {
+  if (!context || context.window.isDestroyed() || !isSafeBrowserURL(url)) return;
+  const safe = url;
+  let guest = context.guests.get(kind);
+  if (guest && !guest.window.isDestroyed()) {
+    guest.view.webContents.loadURL(safe).catch(() => {});
+    layoutGuest(guest);
+    guest.window.show();
+    guest.window.focus();
+    return;
+  }
+  const little = kind === 'little';
+  const window = new BrowserWindow({
+    width: little ? 560 : 460,
+    height: little ? 740 : 640,
+    minWidth: 320,
+    minHeight: 420,
+    show: false,
+    title: little ? 'Little Window' : 'Peek',
+    parent: little ? undefined : context.window,
+    backgroundColor: '#16161a',
+    titleBarStyle: 'hiddenInset',
+    acceptFirstMouse: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'peek-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+      session: context.profile.session,
+      preload: path.join(__dirname, 'newtab-preload.cjs')
+    }
+  });
+  guest = { window, view };
+  context.guests.set(kind, guest);
+  window.contentView.addChildView(view);
+  window.loadFile(PEEK_FILE, { query: { kind: little ? 'little' : 'peek' } });
+  const show = () => {
+    if (!window.isDestroyed()) window.show();
+  };
+  window.once('ready-to-show', () => {
+    layoutGuest(guest);
+    show();
+    window.focus();
+  });
+  window.on('resize', () => layoutGuest(guest));
+  window.webContents.once('did-finish-load', () => layoutGuest(guest));
+  const reportURL = (_event, next) => {
+    if (!window.isDestroyed()) window.webContents.send('guest:url', next);
+  };
+  view.webContents.on('will-navigate', (event, next) => {
+    if (!isSafeBrowserURL(next)) event.preventDefault();
+  });
+  view.webContents.on('will-redirect', (event, next) => {
+    if (!isSafeBrowserURL(next)) event.preventDefault();
+  });
+  view.webContents.on('did-start-navigation', (_event, next, _isInPlace, isMainFrame) => {
+    if (isMainFrame) applyForceDark(view.webContents, next);
+  });
+  view.webContents.on('did-finish-load', () => {
+    installHoverScrollbar(view.webContents);
+    applyForceDark(view.webContents);
+  });
+  view.webContents.on('did-navigate', reportURL);
+  view.webContents.on('did-navigate-in-page', (event, next, isMainFrame) => {
+    if (isMainFrame) reportURL(event, next);
+  });
+  view.webContents.setWindowOpenHandler(({ url: popup }) => {
+    if (isSafeBrowserURL(popup)) view.webContents.loadURL(popup).catch(() => {});
+    return { action: 'deny' };
+  });
+  layoutGuest(guest);
+  window.on('closed', () => {
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+    if (context.guests.get(kind) === guest) context.guests.delete(kind);
+  });
+  view.webContents.loadURL(safe).catch(() => {});
+}
+
+function guestByKind(context, kind) {
+  const guest = context?.guests?.get(kind);
+  if (!guest || guest.window.isDestroyed()) return null;
+  return guest;
+}
+
 function handleTitleBarDoubleClick() {
   if (!mainWindow || mainWindow.isFullScreen()) return;
   // Mirrors System Settings › Desktop & Dock › "Double-click a window's title bar to".
@@ -2972,6 +3546,82 @@ function handleTitleBarDoubleClick() {
   else if (action === 'None') return;
   else if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
+}
+
+function createSuggestWindow(context) {
+  const suggestWindow = new BrowserWindow({
+    parent: context.window,
+    show: false,
+    width: 480,
+    height: 120,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: true,
+    vibrancy: 'under-window',
+    visualEffectState: 'active',
+    roundedCorners: true,
+    focusable: false,
+    acceptFirstMouse: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'suggest-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  context.suggestWindow = suggestWindow;
+  context.suggestPayload = null;
+  suggestWindow.loadFile(SUGGEST_FILE);
+  suggestWindow.webContents.on('did-finish-load', () => {
+    if (context.suggestPayload && !suggestWindow.isDestroyed()) suggestWindow.webContents.send('omnibox:items', context.suggestPayload);
+  });
+}
+
+function hideSuggestPanel(context = currentContext) {
+  const suggestWindow = context?.suggestWindow;
+  if (!suggestWindow || suggestWindow.isDestroyed() || !suggestWindow.isVisible()) return;
+  context.suggestPayload = null;
+  suggestWindow.hide();
+}
+
+function showSuggestPanel(context, items, anchor, index) {
+  const suggestWindow = context?.suggestWindow;
+  const owner = context?.window;
+  if (!suggestWindow || suggestWindow.isDestroyed() || !owner || owner.isDestroyed()) return;
+  const count = Math.min(6, items.length);
+  const height = 12 + count * 46;
+  const content = owner.getContentBounds();
+  const width = Math.max(220, Math.round(Number(anchor.width) || 480));
+  const openAbove = appearanceManager?.addressBar === 'bottom';
+  const x = Math.round(content.x + (Number(anchor.x) || 0));
+  const y = openAbove
+    ? Math.round(content.y + (Number(anchor.y) || 0) - height - 4)
+    : Math.round(content.y + (Number(anchor.y) || 0) + (Number(anchor.height) || 0) + 4);
+  const tint = String(anchor.look?.tint || '198, 200, 206').replace(/[^0-9.,\s]/g, '').slice(0, 32) || '198, 200, 206';
+  const cssColor = (value) => (/^(rgba?\([0-9.,\s%]+\)|#[0-9a-f]{3,8})$/i.test(String(value || '').trim()) ? String(value).trim() : '');
+  const color = cssColor(anchor.look?.color);
+  const muted = cssColor(anchor.look?.muted);
+  const payload = {
+    items: items.slice(0, 6).map((item) => ({
+      kind: item?.kind === 'history' ? 'history' : 'search',
+      title: String(item?.title || '').slice(0, 300),
+      url: String(item?.url || '').slice(0, 2000),
+      detail: String(item?.detail || '').slice(0, 200)
+    })),
+    index: Number.isInteger(index) ? index : -1,
+    look: { tint, radius: Math.min(24, Math.max(12, Number(anchor.look?.radius) || 18)), color, muted }
+  };
+  context.suggestPayload = payload;
+  suggestWindow.setBounds({ x, y, width, height });
+  if (!suggestWindow.webContents.isLoading()) suggestWindow.webContents.send('omnibox:items', payload);
+  if (!suggestWindow.isVisible()) suggestWindow.showInactive();
 }
 
 function createMenuWindow() {
@@ -3003,21 +3653,38 @@ function createMenuWindow() {
   menuWindow.on('blur', hideAppMenu);
 }
 
+function menuFitHeight(contentHeight) {
+  const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : menuWindow;
+  const area = screen.getDisplayMatching(owner.getBounds()).workArea;
+  return Math.max(160, Math.min(Math.ceil(contentHeight), area.height - 16));
+}
+
 function placeAppMenu(anchor = menuAnchor) {
   if (!mainWindow || !menuWindow || menuWindow.isDestroyed() || !anchor) return;
   const content = mainWindow.getContentBounds();
-  const [width, height] = menuWindow.getSize();
+  const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+  let [width, height] = menuWindow.getSize();
+  const maxHeight = Math.max(160, area.height - 16);
+  if (height > maxHeight) {
+    height = maxHeight;
+    menuWindow.setSize(width, height);
+  }
   const anchorX = Number(anchor.x) || 0;
   const anchorY = Number(anchor.y) || 0;
   const anchorWidth = Number(anchor.width) || 0;
   const anchorHeight = Number(anchor.height) || 0;
   const right = content.x + anchorX + anchorWidth;
-  const roomBelow = content.height - (anchorY + anchorHeight);
-  const openAbove = appearanceManager?.addressBar === 'bottom' || roomBelow < height + 16;
-  const top = openAbove
-    ? Math.max(content.y + 8, content.y + anchorY - height - 8)
-    : content.y + anchorY + anchorHeight + 8;
-  menuWindow.setPosition(Math.round(Math.max(content.x + 8, right - width)), Math.round(top));
+  const anchorTop = content.y + anchorY;
+  const anchorBottom = anchorTop + anchorHeight;
+  const roomBelow = area.y + area.height - anchorBottom;
+  const roomAbove = anchorTop - area.y;
+  const openAbove = appearanceManager?.addressBar === 'bottom' || (roomBelow < height + 12 && roomAbove > roomBelow);
+  let top = openAbove ? anchorTop - height - 8 : anchorBottom + 8;
+  const minTop = area.y + 8;
+  const maxTop = area.y + area.height - height - 8;
+  top = Math.min(Math.max(top, minTop), Math.max(minTop, maxTop));
+  const left = Math.min(Math.max(area.x + 8, right - width), area.x + area.width - width - 8);
+  menuWindow.setPosition(Math.round(left), Math.round(top));
 }
 
 function toggleAppMenu(anchor) {
@@ -3038,7 +3705,7 @@ function hideAppMenu() {
 }
 
 function menuState() {
-  const tab = tabManager?.tabs.get(tabManager.activeTabId);
+  const tab = tabManager?.chromeTab();
   const canZoom = Boolean(tab) && !controlPageOpen;
   const zoom = activeZoomPercent();
   return {
@@ -3132,7 +3799,7 @@ function findAgain(forward) {
 }
 
 function activeTabRecord() {
-  return tabManager?.tabs.get(tabManager.activeTabId);
+  return tabManager?.chromeTab();
 }
 
 async function copyActivePage() {
@@ -3204,7 +3871,13 @@ function openURLFromLibrary(url, { newTab = false } = {}) {
   if (!isSafeBrowserURL(url) || !tabManager || onboardingOpen) return;
   if (controlPageOpen) closeControlPage();
   if (newTab) tabManager.createTab(url);
-  else tabManager.navigate(tabManager.activeTabId, url);
+  else {
+    const target = tabManager.paneForPick(tabManager.chromeTab());
+    if (target) {
+      tabManager.navigate(target, url);
+      tabManager.focusPane(target);
+    }
+  }
 }
 
 const MENU_COMMANDS = {
@@ -3217,9 +3890,13 @@ const MENU_COMMANDS = {
   'delete-browsing-data': () => openControlPage('privacy'),
   find: openFindBar,
   history: () => openControlPage('history'),
+  activity: () => openControlPage('activity'),
   downloads: () => openControlPage('downloads'),
   bookmarks: () => openControlPage('bookmarks'),
+  passwords: () => openControlPage('passwords'),
   notes: () => openControlPage('notes'),
+  'pin-tab': () => tabManager?.togglePin(),
+  'split-view': () => tabManager?.splitWith(),
   'bookmark-tab': () => {
     toggleBookmarkForActiveTab().then(sendMenuState);
   },
@@ -3265,7 +3942,8 @@ function closeActiveTab(id) {
 function navigateActiveTab(input) {
   if (onboardingOpen) return;
   if (controlPageOpen) closeControlPage();
-  tabManager?.navigate(tabManager.activeTabId, input);
+  const id = tabManager?.chromeTab()?.id;
+  if (id) tabManager.navigate(id, input);
 }
 
 function returnHome() {
@@ -3424,7 +4102,8 @@ function installMenu() {
       label: 'History',
       submenu: [
         { label: 'Show All History', accelerator: 'CommandOrControl+Y', click: () => openControlPage('history') },
-        { label: 'Downloads', accelerator: 'CommandOrControl+Alt+L', click: () => openControlPage('downloads') }
+        { label: 'Downloads', accelerator: 'CommandOrControl+Alt+L', click: () => openControlPage('downloads') },
+        { label: 'Passwords', click: () => openControlPage('passwords') }
       ]
     },
     {
@@ -3462,7 +4141,8 @@ function installMenu() {
           click: withTabs(() => tabManager.selectNumber(index + 1))
         })),
         { type: 'separator' },
-        { label: 'Pin or Unpin Tab', click: withTabs(() => tabManager.togglePin()) },
+        { label: 'Pin or Unpin Tab', accelerator: 'CommandOrControl+Shift+D', click: withTabs(() => tabManager.togglePin()) },
+        { label: 'Split View', accelerator: 'CommandOrControl+Shift+\\', click: withTabs(() => tabManager.splitWith()) },
         { label: 'Mute or Unmute Tab', accelerator: 'Control+M', click: withTabs(() => tabManager.toggleMute()) },
         { type: 'separator' },
         { role: 'front' }
@@ -3536,7 +4216,17 @@ ipcMain.handle('lock:reset', () => lockManager.reset());
 ipcMain.on('tabs:new', () => createNewTab());
 ipcMain.on('tabs:activate', (_event, id) => activateTab(id));
 ipcMain.on('tabs:close', (_event, id) => closeActiveTab(id));
-ipcMain.on('tabs:navigate', (_event, input) => navigateActiveTab(input));
+ipcMain.on('tabs:navigate', (event, input) => {
+  if (onboardingOpen) return;
+  if (controlPageOpen) closeControlPage();
+  const context = contextForContents(event.sender);
+  const manager = context?.tabManager;
+  const sender = manager && [...manager.tabs.values()].find((tab) => tab.view.webContents === event.sender);
+  const target = sender ? manager.paneForPick(sender) : manager?.chromeTab()?.id;
+  if (!manager || !target) return;
+  manager.navigate(target, input);
+  manager.focusPane(target);
+});
 ipcMain.on('tabs:back', () => tabManager?.goBack());
 ipcMain.on('tabs:forward', () => tabManager?.goForward());
 ipcMain.on('tabs:reload', () => tabManager?.reload());
@@ -3635,6 +4325,80 @@ ipcMain.on('theme:open-web-store', () => {
 });
 ipcMain.on('theme:customize', () => openControlPage('themes'));
 ipcMain.handle('wallpaper:get', () => wallpaperManager?.getDataURL() || null);
+function isNewTabSender(event) {
+  try {
+    const url = event.sender.getURL();
+    return url.startsWith('file:') && url.includes('newtab.html');
+  } catch {
+    return false;
+  }
+}
+ipcMain.handle('home:wallpaper', (event) => (isNewTabSender(event) ? dailyWallpaper?.snapshot() : { enabled: false }));
+function shieldSnapshot() {
+  const state = adBlocker.snapshot();
+  const known = state.levels.find((level) => level.id === state.level);
+  const custom = state.custom.find((level) => level.id === state.level);
+  return { blocked: state.blocked, title: known?.title || custom?.name || 'Custom' };
+}
+
+function publishBlockCount() {
+  const shield = shieldSnapshot();
+  const full = adBlocker.snapshot();
+  for (const context of contexts) {
+    if (!context.window.isDestroyed()) context.window.webContents.send('blocker:changed', full);
+    for (const tab of context.tabManager.tabs.values()) {
+      const contents = tab.view.webContents;
+      if (contents.isDestroyed()) continue;
+      const url = contents.getURL();
+      if (url.startsWith('file:') && url.includes('newtab.html')) contents.send('home:shield', shield);
+    }
+  }
+}
+
+const HOVER_SCROLLBAR_CSS = '*{scrollbar-width:none}*:hover{scrollbar-width:thin;scrollbar-color:rgba(120,120,128,.62) transparent}*::-webkit-scrollbar{width:0;height:0;background:transparent}*:hover::-webkit-scrollbar{width:10px;height:10px}*::-webkit-scrollbar-thumb{border-radius:999px;background:rgba(120,120,128,.62)}*::-webkit-scrollbar-track{background:transparent}';
+
+function installHoverScrollbar(contents) {
+  if (!contents || contents.isDestroyed()) return;
+  contents.insertCSS(HOVER_SCROLLBAR_CSS).catch(() => {});
+}
+
+function applyForceDark(contents, knownURL = '') {
+  if (!contents || contents.isDestroyed()) return;
+  let url = knownURL;
+  if (!url) {
+    try { url = contents.getURL(); } catch { return; }
+  }
+  if (url && !/^https?:/i.test(url)) return;
+  const enabled = Boolean(appearanceManager?.forceDarkPages);
+  const debug = contents.debugger;
+  if (!enabled) {
+    if (!debug.isAttached()) return;
+    debug.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+    debug.sendCommand('Emulation.setAutoDarkModeOverride', {}).catch(() => {});
+    try { debug.detach(); } catch { /* DevTools may own the session. */ }
+    return;
+  }
+  try {
+    if (!debug.isAttached()) debug.attach('1.3');
+  } catch {
+    return;
+  }
+  debug.sendCommand('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: 'dark' }]
+  }).catch(() => {});
+  debug.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: true }).catch(() => {});
+}
+
+function applyForceDarkToOpenPages() {
+  for (const context of contexts) {
+    for (const tab of context.tabManager.tabs.values()) applyForceDark(tab.view.webContents);
+    for (const guest of context.guests?.values?.() || []) {
+      if (!guest.view.webContents.isDestroyed()) applyForceDark(guest.view.webContents);
+    }
+  }
+}
+
+ipcMain.handle('home:shield', (event) => (isNewTabSender(event) ? shieldSnapshot() : null));
 ipcMain.handle('start-page:get', (event) => {
   const profile = contextForContents(event.sender)?.profile;
   const snapshot = startPageManager?.snapshot() || { speedDials: [], frequentlyVisited: [] };
@@ -3658,7 +4422,7 @@ ipcMain.on('app-menu:close', (event) => {
 });
 ipcMain.on('app-menu:resize', (event, height) => {
   if (!isMenuSender(event)) return;
-  const fitted = Math.min(640, Math.max(120, Math.ceil(Number(height) || 0)));
+  const fitted = menuFitHeight(Math.max(120, Number(height) || 0));
   menuWindow.setSize(MENU_WIDTH, fitted);
   if (menuWindow.isVisible()) placeAppMenu();
 });
@@ -3674,6 +4438,52 @@ ipcMain.on('find:query', (_event, query) => findInActiveTab(query));
 ipcMain.on('find:step', (_event, forward) => findInActiveTab(findQuery, { followUp: true, forward: forward !== false }));
 ipcMain.on('find:close', () => closeFindBar());
 ipcMain.handle('history:list', (_event, query) => historyManager?.list(query) || []);
+ipcMain.on('omnibox:panel', (event, payload) => {
+  const context = contextForContents(event.sender);
+  if (!context || event.sender !== context.window.webContents) return;
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const anchor = payload?.anchor;
+  if (!items.length || !anchor) {
+    hideSuggestPanel(context);
+    return;
+  }
+  showSuggestPanel(context, items, anchor, payload.index);
+});
+ipcMain.on('omnibox:choose', (event, item) => {
+  const context = contextForContents(event.sender);
+  if (!context?.suggestWindow || context.suggestWindow.isDestroyed() || event.sender !== context.suggestWindow.webContents) return;
+  hideSuggestPanel(context);
+  if (!context.window.isDestroyed()) context.window.webContents.send('omnibox:chosen', {
+    kind: item?.kind === 'history' ? 'history' : 'search',
+    title: String(item?.title || '').slice(0, 300),
+    url: String(item?.url || '').slice(0, 2000)
+  });
+});
+ipcMain.handle('omnibox:suggest', async (event, query) => {
+  const context = contextForContents(event.sender);
+  if (!context) return { source: 'history', items: [] };
+  const shell = event.sender === context.window.webContents;
+  let page = false;
+  try {
+    const url = event.sender.getURL();
+    page = url.startsWith('file:') && url.includes('newtab.html');
+  } catch { page = false; }
+  if (!shell && !page) return { source: 'history', items: [] };
+  const text = String(query || '').trim().slice(0, 200);
+  if (!text) return { source: 'history', items: [] };
+  const history = context.profile.history;
+  const ephemeral = Boolean(context.profile.ephemeral);
+  const items = history?.suggest(text) || [];
+  if (items.length || ephemeral) return { source: 'history', items };
+  return { source: 'google', items: await googleSuggestions(text) };
+});
+ipcMain.handle('activity:get', (event, range) => {
+  if (!shellSender(event)) return null;
+  const profile = contextForContents(event.sender)?.profile;
+  if (!profile || profile.ephemeral) return { enabled: true, private: true, total: 0, sites: [], range: 'day' };
+  if (appearanceManager?.activityDashboard === false) return { enabled: false, private: false, total: 0, sites: [], range: 'day' };
+  return { enabled: true, private: false, ...profile.history.activity(range) };
+});
 ipcMain.handle('history:remove', (_event, id) => historyManager?.remove(id));
 ipcMain.handle('history:clear', async () => {
   if (!historyManager) return false;
@@ -3697,6 +4507,246 @@ ipcMain.handle('downloads:clear', () => downloadManager?.clear());
 ipcMain.on('downloads:open-folder', () => shell.openPath(app.getPath('downloads')));
 ipcMain.handle('notes:list', (_event, query) => noteManager?.list(query) || []);
 ipcMain.handle('notes:remove', (_event, id) => noteManager?.remove(id));
+
+let passwordDialogOpen = false;
+const recentPasswordOffers = new Map();
+let clipboardClearToken = 0;
+
+function passwordSnapshot(profile = currentContext?.profile) {
+  if (!profile || profile.ephemeral || !profile.passwords) {
+    return { private: true, enabled: false, locked: true, count: 0, autoLockMinutes: 0 };
+  }
+  return { private: false, ...profile.passwords.snapshot() };
+}
+
+function publishPasswords(profile = currentContext?.profile) {
+  if (!profile) return passwordSnapshot();
+  const state = passwordSnapshot(profile);
+  sendToProfileWindows(profile, 'passwords:changed', state);
+  return state;
+}
+
+function shellSender(event) {
+  const context = contextForContents(event.sender);
+  return Boolean(context && event.sender === context.window.webContents);
+}
+
+function fillSavedLogin(contents, profile) {
+  const vault = profile?.passwords;
+  if (!vault || profile.ephemeral || vault.locked || !vault.open || contents.isDestroyed()) return;
+  const origin = originOf(contents.getURL());
+  if (!origin) return;
+  const matches = vault.open.filter((entry) => entry.origin === origin);
+  if (matches.length !== 1) return;
+  const login = { username: matches[0].username, password: matches[0].password };
+  contents.executeJavaScript(`(${fillLogin})(${JSON.stringify(login)})`, true).catch(() => {});
+}
+
+async function offerSavedLogin(context, contents, username, password) {
+  const profile = context.profile;
+  const vault = profile?.passwords;
+  if (!vault || profile.ephemeral || contents.isDestroyed() || context.window.isDestroyed()) return;
+  const origin = originOf(contents.getURL());
+  if (!origin) return;
+  const decision = vault.consider(origin, username, password);
+  if (decision === 'ignore' || decision === 'ignored' || decision === 'duplicate') return;
+  if (passwordDialogOpen) return;
+  const seenAt = recentPasswordOffers.get(`${origin}\n${username}`) || 0;
+  if (Date.now() - seenAt < 8000) return;
+  passwordDialogOpen = true;
+  recentPasswordOffers.set(`${origin}\n${username}`, Date.now());
+  try {
+    const host = new URL(origin).hostname;
+    if (decision === 'setup' || decision === 'locked') {
+      vault.pending = { origin, username, password };
+      const { response } = await dialog.showMessageBox(context.window, {
+        type: 'question',
+        message: decision === 'setup' ? `Save the login for ${host}?` : `Unlock passwords to save ${host}?`,
+        detail: decision === 'setup'
+          ? 'Set a password to lock your saved logins. It stays on this Mac and is separate from the browser lock.'
+          : 'Your saved logins are locked. Unlock them to store this one.',
+        buttons: [decision === 'setup' ? 'Set a password lock' : 'Unlock', 'Not now'],
+        defaultId: 0,
+        cancelId: 1
+      });
+      if (context.window.isDestroyed()) return;
+      if (response !== 0) vault.pending = null;
+      else runInContext(context, () => openControlPage('passwords'));
+      return;
+    }
+    const { response } = await dialog.showMessageBox(context.window, {
+      type: 'question',
+      message: decision === 'update' ? `Update the saved password for ${host}?` : `Save the password for ${host}?`,
+      detail: username ? `Username: ${username}` : 'No username was found on this form.',
+      buttons: [decision === 'update' ? 'Update' : 'Save', 'Never for this site', 'Not now'],
+      defaultId: 0,
+      cancelId: 2
+    });
+    if (context.window.isDestroyed()) return;
+    if (response === 0) {
+      await vault.save({ origin, username, password });
+      publishPasswords(profile);
+    } else if (response === 1) await vault.ignore(origin);
+  } finally {
+    passwordDialogOpen = false;
+  }
+}
+
+function watchPasswordVaults() {
+  setInterval(() => {
+    const idle = powerMonitor.getSystemIdleTime();
+    for (const profile of loadedProfiles.values()) {
+      const vault = profile.passwords;
+      if (!vault?.enabled || vault.locked || !vault.autoLockMinutes) continue;
+      if (idle < vault.autoLockMinutes * 60) continue;
+      vault.lock();
+      publishPasswords(profile);
+    }
+  }, 15000);
+}
+
+function vaultFor(event) {
+  if (!shellSender(event)) return null;
+  const context = contextForContents(event.sender);
+  if (!context?.profile.passwords) return null;
+  return { vault: context.profile.passwords, profile: context.profile, window: context.window };
+}
+
+ipcMain.handle('passwords:state', (event) => {
+  const owned = vaultFor(event);
+  return owned ? passwordSnapshot(owned.profile) : passwordSnapshot(null);
+});
+ipcMain.handle('passwords:setup', async (event, password) => {
+  const owned = vaultFor(event);
+  if (!owned) return { error: 'Passwords aren’t saved in a private window.' };
+  const result = await owned.vault.setPassword(String(password || ''));
+  if (result.ok) result.state = publishPasswords(owned.profile);
+  return result;
+});
+ipcMain.handle('passwords:unlock', async (event, password) => {
+  const owned = vaultFor(event);
+  if (!owned) return { error: 'Passwords aren’t saved in a private window.' };
+  const result = await owned.vault.unlock(String(password || ''));
+  if (result.ok) result.state = publishPasswords(owned.profile);
+  return result;
+});
+ipcMain.handle('passwords:lock', (event) => {
+  const owned = vaultFor(event);
+  if (!owned) return passwordSnapshot(null);
+  owned.vault.lock();
+  return publishPasswords(owned.profile);
+});
+ipcMain.handle('passwords:change', async (event, current, next) => {
+  const owned = vaultFor(event);
+  if (!owned) return { error: 'Passwords aren’t saved in a private window.' };
+  const result = await owned.vault.changePassword(String(current || ''), String(next || ''));
+  if (result.ok) result.state = publishPasswords(owned.profile);
+  return result;
+});
+ipcMain.handle('passwords:disable', async (event, password) => {
+  const owned = vaultFor(event);
+  if (!owned) return { error: 'Passwords aren’t saved in a private window.' };
+  const { response } = await dialog.showMessageBox(owned.window, {
+    type: 'warning',
+    message: 'Turn off the password lock?',
+    detail: 'Saved logins are erased. Artemis does not keep them without the lock.',
+    buttons: ['Erase saved logins', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1
+  });
+  if (response !== 0) return { canceled: true, state: passwordSnapshot(owned.profile) };
+  const result = await owned.vault.disable(String(password || ''));
+  if (result.ok) result.state = publishPasswords(owned.profile);
+  return result;
+});
+ipcMain.handle('passwords:option', async (event, minutes) => {
+  const owned = vaultFor(event);
+  if (!owned) return passwordSnapshot(null);
+  await owned.vault.setAutoLock(Number(minutes));
+  return publishPasswords(owned.profile);
+});
+ipcMain.handle('passwords:list', (event, query) => {
+  const owned = vaultFor(event);
+  return owned && !owned.vault.locked ? owned.vault.list(query) : [];
+});
+ipcMain.handle('passwords:reveal', (event, id) => {
+  const owned = vaultFor(event);
+  return owned ? owned.vault.reveal(String(id || '')) : null;
+});
+ipcMain.handle('passwords:remove', async (event, id) => {
+  const owned = vaultFor(event);
+  if (!owned) return { error: 'Unlock your passwords first.' };
+  const result = await owned.vault.remove(String(id || ''));
+  if (result.ok) result.state = publishPasswords(owned.profile);
+  return result;
+});
+ipcMain.handle('passwords:copy', (event, id) => {
+  const owned = vaultFor(event);
+  if (!owned || owned.vault.locked) return { error: 'Unlock your passwords first.' };
+  const value = owned.vault.reveal(String(id || ''));
+  if (!value) return { error: 'That login is no longer saved.' };
+  clipboard.writeText(value);
+  const token = ++clipboardClearToken;
+  setTimeout(() => {
+    if (token === clipboardClearToken && clipboard.readText() === value) clipboard.clear();
+  }, 30000);
+  return { ok: true };
+});
+ipcMain.on('spaces:activate', (event, id) => {
+  if (!shellSender(event)) return;
+  tabManager?.focusSpace(String(id || ''));
+});
+ipcMain.handle('spaces:add', (event, name) => {
+  if (!shellSender(event) || !tabManager) return null;
+  const id = currentContext?.profile?.studio?.addSpace(name);
+  if (id) tabManager.focusSpace(id, { force: true });
+  return tabManager.snapshot();
+});
+ipcMain.handle('spaces:rename', (event, id, name) => {
+  if (!shellSender(event)) return null;
+  currentContext?.profile?.studio?.renameSpace(String(id || ''), name);
+  tabManager?.emitState();
+  return tabManager?.snapshot() || null;
+});
+ipcMain.handle('spaces:remove', (event, id) => {
+  if (!shellSender(event) || !tabManager) return null;
+  const removed = String(id || '');
+  const next = currentContext?.profile?.studio?.removeSpace(removed);
+  if (!next) return tabManager.snapshot();
+  for (const tab of tabManager.tabs.values()) if (tab.spaceId === removed) tab.spaceId = next;
+  tabManager.focusSpace(next, { force: true });
+  return tabManager.snapshot();
+});
+ipcMain.on('guest:open', (event, kind) => {
+  const name = kind === 'little' ? 'little' : 'peek';
+  const guest = guestByKind(contextForContents(event.sender), name);
+  if (!guest || !tabManager) return;
+  const url = guest.view.webContents.getURL();
+  if (!isSafeBrowserURL(url)) return;
+  if (controlPageOpen) closeControlPage();
+  tabManager.createTab(url);
+  currentContext?.window?.focus();
+});
+ipcMain.on('guest:close', (event, kind) => {
+  const name = kind === 'little' ? 'little' : 'peek';
+  guestByKind(contextForContents(event.sender), name)?.window.close();
+});
+ipcMain.on('guest:navigate', (event, kind, input) => {
+  const name = kind === 'little' ? 'little' : 'peek';
+  const guest = guestByKind(contextForContents(event.sender), name);
+  const target = normaliseAddress(input, appearanceManager?.searchEngine);
+  if (guest && target && isSafeBrowserURL(target)) guest.view.webContents.loadURL(target).catch(() => {});
+});
+ipcMain.on('passwords:offer', (event, payload) => {
+  const context = contextForContents(event.sender);
+  if (!context) return undefined;
+  const tab = [...context.tabManager.tabs.values()].find((item) => item.view.webContents === event.sender);
+  if (!tab || tab.isInternal) return undefined;
+  const username = String(payload?.username || '').slice(0, 200);
+  const secret = String(payload?.password || '').slice(0, 500);
+  if (!secret) return undefined;
+  return offerSavedLogin(context, event.sender, username, secret);
+});
 ipcMain.handle('bookmarks:list', (_event, query) => bookmarkManager?.list(query) || []);
 ipcMain.handle('bookmarks:toggle-active', () => toggleBookmarkForActiveTab());
 ipcMain.handle('bookmarks:rename', (_event, id, title) => bookmarkManager?.rename(id, title));
@@ -3792,6 +4842,7 @@ app.whenReady().then(async () => {
   app.userAgentFallback = app.userAgentFallback.replace(/ (?:Electron|Artemis|artemis-browser)\/\S+/g, '');
   appearanceManager = new AppearanceManager();
   wallpaperManager = new WallpaperManager();
+  dailyWallpaper = new DailyWallpaper();
   profileStore = new ProfileStore();
   lockManager = new LockManager();
   updateManager = new UpdateManager();
@@ -3802,15 +4853,18 @@ app.whenReady().then(async () => {
       }
     }
   };
-  await Promise.all([appearanceManager.restore(), profileStore.restore(), lockManager.restore(), updateManager.restore(), adBlocker.restore()]);
-  const profile = await loadProfile('default');
+  adBlocker.onBlocked = () => publishBlockCount();
+  await Promise.all([appearanceManager.restore(), profileStore.restore(), lockManager.restore(), adBlocker.restore()]);
+  const [profile, onboarded] = await Promise.all([loadProfile('default'), hasCompletedOnboarding()]);
   const restore = appearanceManager.startupMode === 'restore' ? await profile.sessionStore.read() : null;
-  const needsOnboarding = !(await hasCompletedOnboarding());
   installMenu();
   createWindow(profile, { restore });
-  if (needsOnboarding) openOnboarding();
-  updateManager.scheduleAutomaticChecks();
+  if (!onboarded) openOnboarding();
+  updateManager.restore().then(() => updateManager.scheduleAutomaticChecks()).catch((error) => {
+    console.warn('Unable to restore Artemis update settings:', error.message);
+  });
   lockManager.watch();
+  watchPasswordVaults();
 
   app.on('activate', () => {
     if (!contexts.size) openProfileWindow('default');

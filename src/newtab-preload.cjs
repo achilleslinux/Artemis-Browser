@@ -10,7 +10,15 @@ const isArtemisNewTab = process.isMainFrame
 if (isArtemisNewTab) {
   contextBridge.exposeInMainWorld('artemisNewTab', {
     navigate: (input) => ipcRenderer.send('tabs:navigate', input),
+    suggest: (query) => ipcRenderer.invoke('omnibox:suggest', query),
     getWallpaper: () => ipcRenderer.invoke('wallpaper:get'),
+    getDailyWallpaper: () => ipcRenderer.invoke('home:wallpaper'),
+    getShield: () => ipcRenderer.invoke('home:shield'),
+    onShield: (callback) => {
+      const listener = (_event, shield) => callback(shield);
+      ipcRenderer.on('home:shield', listener);
+      return () => ipcRenderer.removeListener('home:shield', listener);
+    },
     getAppearance: () => ipcRenderer.invoke('appearance:get'),
     onAppearanceChanged: (callback) => {
       const listener = (_event, appearance) => callback(appearance);
@@ -27,6 +35,38 @@ if (isArtemisNewTab) {
     customize: () => ipcRenderer.send('theme:customize'),
     addSpeedDial: (dial) => ipcRenderer.invoke('start-page:add-speed-dial', dial)
   });
+}
+
+if (globalThis.location && (globalThis.location.protocol === 'http:' || globalThis.location.protocol === 'https:')) {
+  contextBridge.executeInMainWorld({
+    func: watchLoginForms,
+    args: [(username, password) => ipcRenderer.send('passwords:offer', {
+      username: String(username || '').slice(0, 200),
+      password: String(password || '').slice(0, 500)
+    })]
+  });
+}
+
+function watchLoginForms(report) {
+  let last = '';
+  const send = (form) => {
+    if (!form || typeof form.querySelector !== 'function') return;
+    const password = form.querySelector('input[type="password"]');
+    if (!password || !password.value) return;
+    const user = form.querySelector('input[type="email"], input[autocomplete="username"], input[type="text"]');
+    const username = user ? user.value : '';
+    const key = `${username}\n${password.value}`;
+    if (key === last) return;
+    last = key;
+    report(username, password.value);
+  };
+  document.addEventListener('submit', (event) => send(event.target), true);
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    const button = target && target.closest && target.closest('button, input[type="submit"]');
+    if (!button) return;
+    send(button.form || (button.closest && button.closest('form')));
+  }, true);
 }
 
 const isChromeWebStore = process.isMainFrame

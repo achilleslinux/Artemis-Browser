@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
@@ -8,6 +9,9 @@ struct BrowserView: View {
     @State private var showSettings = false
     @State private var welcomePage = 0
     @State private var showLandscapeTabs = false
+    @State private var addressSuggestions: [OmniboxSuggestion] = []
+    @State private var addressSuggestTask: Task<Void, Never>?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var chromeColor: Color {
         model.active?.isPrivate == true ? Color(hex: "#6d4aff") : model.store.frameColor
@@ -30,18 +34,23 @@ struct BrowserView: View {
         ZStack {
             LinearGradient(colors: [chromeColor.opacity(0.72), Color.black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-            if tabsVisible && usesVerticalTabs {
-                HStack(spacing: 0) {
-                    tabStrip(axis: .vertical)
-                    pageColumn
+            VStack(spacing: 0) {
+                Group {
+                    if tabsVisible && usesVerticalTabs {
+                        HStack(spacing: 0) {
+                            tabStrip(axis: .vertical)
+                            pageColumn
+                        }
+                    } else if tabsVisible {
+                        VStack(spacing: 0) {
+                            tabStrip(axis: .horizontal)
+                            pageColumn
+                        }
+                    } else {
+                        pageColumn
+                    }
                 }
-            } else if tabsVisible {
-                VStack(spacing: 0) {
-                    tabStrip(axis: .horizontal)
-                    pageColumn
-                }
-            } else {
-                pageColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if model.store.document.lock.isLocked {
                 LockScreen()
@@ -123,10 +132,13 @@ struct BrowserView: View {
         ScrollView(axis == .horizontal ? .horizontal : .vertical, showsIndicators: false) {
             let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
             stack {
-                ForEach(model.tabs) { tab in
+                ForEach(model.visibleTabs) { tab in
                     let selected = tab.id == model.activeID
+                    let focused = tab.id == model.chrome?.id
                     HStack(spacing: 6) {
-                        if tab.isPrivate {
+                        if tab.pinned {
+                            Image(systemName: "pin.fill").font(.caption2)
+                        } else if tab.isPrivate {
                             Image(systemName: "eye.slash").font(.caption2)
                         }
                         Text(tab.title).lineLimit(1).font(.subheadline.weight(.semibold))
@@ -141,9 +153,26 @@ struct BrowserView: View {
                     .frame(maxWidth: axis == .vertical ? .infinity : 180, alignment: .leading)
                     .foregroundStyle(selected ? Color.white : ink.opacity(0.72))
                     .background(selected ? chromeColor.opacity(0.9) : Color.white.opacity(model.store.document.settings.glassOpacity / 280), in: Capsule())
+                    .overlay {
+                        if focused && !selected {
+                            Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1.5)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if tab.isLoading && model.store.document.settings.loadStyle == "tab" {
+                            Capsule()
+                                .fill(Color.white.opacity(0.92))
+                                .frame(width: max(16, 120 * max(tab.progress, 0.2)), height: 2)
+                                .padding(.bottom, 5)
+                        }
+                    }
                     .onTapGesture {
                         model.select(tab)
                         if landscape { showLandscapeTabs = false }
+                    }
+                    .contextMenu {
+                        Button(tab.pinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab) }
+                        Button(model.splitID == nil ? "Split View" : "Close Split View") { model.toggleSplit() }
                     }
                 }
                 Button { model.addTab(isPrivate: false) } label: {
@@ -165,12 +194,24 @@ struct BrowserView: View {
         VStack(spacing: 0) {
             if !addressAtBottom {
                 addressBar
+                suggestionList
                 bookmarksBar
+            }
+            if model.store.document.settings.loadStyle == "buffer",
+               model.active?.isLoading == true || model.splitTab?.isLoading == true {
+                let progress = max(model.active?.isLoading == true ? model.active?.progress ?? 0 : 0, model.splitTab?.isLoading == true ? model.splitTab?.progress ?? 0 : 0)
+                Color.white.opacity(0.92)
+                    .frame(height: 2)
+                    .scaleEffect(x: max(progress, 0.08), anchor: .leading)
+                    .padding(.horizontal, 16)
             }
             page
             if addressAtBottom { bookmarksBar }
             bottomBar
-            if addressAtBottom { addressBar }
+            if addressAtBottom {
+                suggestionList
+                addressBar
+            }
         }
     }
 
@@ -184,12 +225,18 @@ struct BrowserView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.webSearch)
                 .submitLabel(.go)
-                .onSubmit { model.go(to: model.addressDraft) }
+                .onSubmit {
+                    addressSuggestions = []
+                    model.go(to: model.addressDraft)
+                }
                 .onTapGesture { model.isEditingAddress = true }
+                .onChange(of: model.addressDraft) { _, value in
+                    refreshAddressSuggestions(value)
+                }
             if let remaining = model.timedRemaining, model.active?.isPrivate == true {
                 Text(remaining).font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.8))
             }
-            if model.active?.isLoading == true {
+            if model.chrome?.isLoading == true && ["pill", "address"].contains(model.store.document.settings.loadStyle) {
                 ProgressView().controlSize(.small).tint(ink)
             }
         }
@@ -199,6 +246,32 @@ struct BrowserView: View {
         .padding(.horizontal, 12)
         .padding(.top, addressAtBottom ? 6 : 0)
         .padding(.bottom, addressAtBottom ? 4 : 8)
+    }
+
+    private func refreshAddressSuggestions(_ value: String) {
+        addressSuggestTask?.cancel()
+        let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard model.isEditingAddress, !query.isEmpty else {
+            addressSuggestions = []
+            return
+        }
+        addressSuggestTask = Task {
+            try? await Task.sleep(for: .milliseconds(160))
+            if Task.isCancelled { return }
+            let items = await model.omniboxSuggestions(for: query)
+            if Task.isCancelled { return }
+            addressSuggestions = items
+        }
+    }
+
+    @ViewBuilder
+    private var suggestionList: some View {
+        if model.isEditingAddress && !addressSuggestions.isEmpty {
+            SuggestionList(items: addressSuggestions) { item in
+                addressSuggestions = []
+                model.acceptSuggestion(item, fromStartPage: false)
+            }
+        }
     }
 
     @ViewBuilder
@@ -225,28 +298,17 @@ struct BrowserView: View {
     }
 
     private var page: some View {
-        ZStack {
-            ForEach(model.tabs) { tab in
-                TabWebView(
-                    tab: tab,
-                    onOpen: { model.openNewWindow($0) },
-                    onNavigate: { model.noteNavigation() },
-                    onVisit: { url, title in
-                        model.recordVisit(url: url, title: title, isPrivate: tab.isPrivate)
-                        model.stripThirdPartyCookies(in: tab.webView)
-                    },
-                    onDownload: { title, path in model.store.recordDownload(title: title, path: path) },
-                    onVideoHold: { model.presentVideoDownload($0, tabID: tab.id) },
-                    onSaveVideo: { model.saveVideo($0, from: tab) },
-                    onStartDownload: { url, name in model.startFileDownload(url: url, name: name) },
-                    onNotice: { model.showDownloadNotice($0) }
-                )
-                .opacity(tab.id == model.activeID && tab.url != nil ? 1 : 0)
-                .allowsHitTesting(tab.id == model.activeID && tab.url != nil)
+        GeometryReader { geo in
+            let split = model.splitTab != nil
+            ZStack(alignment: .topLeading) {
+                ForEach(model.tabs) { tab in
+                    let pane = paneFrame(for: tab, size: geo.size, split: split)
+                    tabLayer(tab, shown: pane.shown)
+                        .frame(width: max(pane.width, 1), height: max(pane.height, 1))
+                        .offset(x: pane.x, y: pane.y)
+                }
             }
-            if model.active?.url == nil {
-                NewTabPage()
-            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 8)
@@ -254,12 +316,12 @@ struct BrowserView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 14) {
-            barButton("chevron.left", enabled: model.active?.canGoBack == true) { model.active?.webView.goBack() }
-            barButton("chevron.right", enabled: model.active?.canGoForward == true) { model.active?.webView.goForward() }
-            barButton(model.active?.isLoading == true ? "xmark" : "arrow.clockwise", enabled: true) {
-                if model.active?.isLoading == true { model.active?.webView.stopLoading() }
-                else if model.active?.url == nil { model.go(to: model.addressDraft) }
-                else { model.active?.webView.reload() }
+            barButton("chevron.left", enabled: model.chrome?.canGoBack == true) { model.chrome?.webView.goBack() }
+            barButton("chevron.right", enabled: model.chrome?.canGoForward == true) { model.chrome?.webView.goForward() }
+            barButton(model.chrome?.isLoading == true ? "xmark" : "arrow.clockwise", enabled: true) {
+                if model.chrome?.isLoading == true { model.chrome?.webView.stopLoading() }
+                else if model.chrome?.url == nil { model.go(to: model.addressDraft) }
+                else { model.chrome?.webView.reload() }
             }
             if model.store.document.settings.showHomeButton {
                 barButton("house", enabled: true) { model.goHome() }
@@ -270,18 +332,82 @@ struct BrowserView: View {
                     showLandscapeTabs.toggle()
                 }
             }
-            if model.active?.url != nil {
+            if model.chrome?.url != nil {
                 barButton(model.isCurrentBookmarked ? "star.fill" : "star", enabled: true) { model.toggleBookmark() }
             }
-            if let url = model.active?.url {
+            if let url = model.chrome?.url {
                 ShareLink(item: url) {
                     Image(systemName: "square.and.arrow.up").font(.title3).frame(width: 36, height: 36)
                 }
+            }
+            Menu {
+                Button(model.chrome?.pinned == true ? "Unpin Tab" : "Pin Tab") { model.togglePin(model.chrome) }
+                Button(model.splitID == nil ? "Split View" : "Close Split View") { model.toggleSplit() }
+            } label: {
+                Image(systemName: "ellipsis").font(.title3).frame(width: 36, height: 36)
             }
             barButton("gearshape", enabled: true) { showSettings = true }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func paneFrame(for tab: BrowserTab, size: CGSize, split: Bool) -> (shown: Bool, width: CGFloat, height: CGFloat, x: CGFloat, y: CGFloat) {
+        let active = tab.id == model.activeID
+        let partner = tab.id == model.splitID
+        if !split {
+            return (active, size.width, size.height, 0, 0)
+        }
+        guard active || partner else { return (false, 1, 1, -2000, 0) }
+        if horizontalSizeClass == .compact {
+            let height = max(0, size.height / 2 - 4)
+            return (true, size.width, height, 0, active ? 0 : height + 8)
+        }
+        let width = max(0, size.width / 2 - 4)
+        return (true, width, size.height, active ? 0 : width + 8, 0)
+    }
+
+    private func tabLayer(_ tab: BrowserTab, shown: Bool) -> some View {
+        ZStack {
+            TabWebView(
+                tab: tab,
+                forceDark: model.store.document.settings.forceDarkPages,
+                onOpen: { model.openNewWindow($0) },
+                onNavigate: { model.noteNavigation() },
+                onVisit: { url, title in
+                    model.recordVisit(url: url, title: title, isPrivate: tab.isPrivate)
+                    model.stripThirdPartyCookies(in: tab.webView)
+                },
+                onDownload: { title, path in model.store.recordDownload(title: title, path: path) },
+                onVideoHold: { model.presentVideoDownload($0, tabID: tab.id) },
+                onSaveVideo: { model.saveVideo($0, from: tab) },
+                onStartDownload: { url, name in model.startFileDownload(url: url, name: name) },
+                onNotice: { model.showDownloadNotice($0) }
+            )
+            .opacity(shown && tab.url != nil ? 1 : 0)
+            .allowsHitTesting(shown && tab.url != nil)
+            if shown && tab.url == nil && tab.id == model.activeID {
+                NewTabPage()
+            } else if shown && tab.url == nil {
+                Text("New Tab")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.focusSplit(tab) }
+            }
+        }
+        .overlay(alignment: .top) {
+            if shown && model.splitID != nil && tab.id != model.activeID {
+                Button { model.focusSplit(tab) } label: {
+                    Text(tab.title).lineLimit(1).font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            }
+        }
     }
 
     private func barButton(_ system: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -293,9 +419,42 @@ struct BrowserView: View {
     }
 }
 
+private struct SuggestionList: View {
+    var items: [OmniboxSuggestion]
+    var choose: (OmniboxSuggestion) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                Button { choose(item) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.kind == "history" ? "clock" : "magnifyingglass")
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.title).lineLimit(1).font(.subheadline)
+                            if !item.detail.isEmpty {
+                                Text(item.detail).lineLimit(1).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+}
+
 private struct NewTabPage: View {
     @Environment(BrowserModel.self) private var model
     @State private var draft = ""
+    @State private var suggestions: [OmniboxSuggestion] = []
+    @State private var suggestTask: Task<Void, Never>?
 
     var body: some View {
         let profile = model.store.active
@@ -337,9 +496,29 @@ private struct NewTabPage: View {
                             .padding(12)
                             .background(.ultraThinMaterial, in: Capsule())
                             .onSubmit {
-                                model.go(to: draft)
+                                suggestions = []
+                                model.openFromStartPage(draft)
                                 draft = ""
                             }
+                            .onChange(of: draft) { _, value in
+                                suggestTask?.cancel()
+                                let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !query.isEmpty else { suggestions = []; return }
+                                suggestTask = Task {
+                                    try? await Task.sleep(for: .milliseconds(160))
+                                    if Task.isCancelled { return }
+                                    let items = await model.omniboxSuggestions(for: query)
+                                    if Task.isCancelled { return }
+                                    suggestions = items
+                                }
+                            }
+                        if !suggestions.isEmpty {
+                            SuggestionList(items: suggestions) { item in
+                                suggestions = []
+                                draft = ""
+                                model.acceptSuggestion(item, fromStartPage: true)
+                            }
+                        }
                         if model.active?.isPrivate == true {
                             Text("Pages in this tab stay out of the shared cookie store.")
                                 .font(.subheadline)
@@ -359,7 +538,7 @@ private struct NewTabPage: View {
                                 } else {
                                     LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 120 : 88), spacing: 10)], spacing: 10) {
                                         ForEach(dials) { bookmark in
-                                            Button { model.open(bookmark.url, newTab: false) } label: {
+                                            Button { model.openFromStartPage(bookmark.url) } label: {
                                                 Text(bookmark.title).font(.caption.weight(.semibold)).lineLimit(2)
                                                     .frame(maxWidth: .infinity, minHeight: 44)
                                                     .padding(6)
@@ -379,7 +558,7 @@ private struct NewTabPage: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("Recently visited").font(.caption.weight(.semibold)).foregroundStyle(text.opacity(0.7))
                                     ForEach(recent, id: \.url) { entry in
-                                        Button { model.open(entry.url, newTab: false) } label: {
+                                        Button { model.openFromStartPage(entry.url) } label: {
                                             HStack {
                                                 Text(entry.title).lineLimit(1)
                                                 Spacer()
@@ -510,3 +689,5 @@ private struct WelcomeTour: View {
         .foregroundStyle(.white)
     }
 }
+
+

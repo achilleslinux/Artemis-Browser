@@ -180,6 +180,7 @@ body:has(.new-tab-home) {
   max-height: 100%;
   overflow: auto;
   padding: 40px 44px 26px;
+  scrollbar-width: none;
   border-radius: 32px;
   background: var(--glass-body);
   box-shadow: var(--glass-inner), 0 30px 80px rgba(0,0,0,.22), 0 2px 6px rgba(0,0,0,.08);
@@ -187,6 +188,10 @@ body:has(.new-tab-home) {
   -webkit-backdrop-filter: blur(40px) var(--liquid-filter);
   color: var(--text-primary);
 }
+.onboarding-card:hover { scrollbar-width: thin; scrollbar-color: rgba(180, 180, 186, .7) transparent; }
+.onboarding-card::-webkit-scrollbar { width: 0; height: 0; background: transparent; }
+.onboarding-card:hover::-webkit-scrollbar { width: 10px; height: 10px; }
+.onboarding-card::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(180, 180, 186, .72); }
 .onboarding-card::after {
   position: absolute;
   inset: 0;
@@ -327,6 +332,10 @@ body:has(.new-tab-home) {
   backdrop-filter: blur(20px) var(--liquid-filter);
   -webkit-backdrop-filter: blur(20px) var(--liquid-filter);
 }
+:root[data-tab-layout="vertical"] .tab.split { box-shadow: inset 3px 0 0 rgba(255,255,255,.7); }
+.tab.split { box-shadow: inset 0 -2px 0 rgba(255,255,255,.75); }
+.tab.focused:not(.active),
+:root[data-tab-layout="vertical"] .tab.focused:not(.active) { box-shadow: inset 0 0 0 1px rgba(255,255,255,.85); }
 :root[data-tab-layout="vertical"] .tab-strip {
   inset: 0 auto 0 0;
   width: var(--sidebar-width);
@@ -399,19 +408,14 @@ body:has(.new-tab-home) {
 .bookmarks-bar-all { flex: 0 0 auto; height: 26px; padding: 0 10px; border: 0; border-left: 1px solid var(--liquid-hairline); border-radius: 0; background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
 .bookmarks-bar-all:hover { color: var(--text-primary); }
 
-/* Page loading: each loading tab's dot becomes a spinning arc. The address field uses the chosen fill. */
-.tab-dot { position: relative; display: inline-grid; flex: 0 0 auto; width: 16px; height: 16px; place-items: center; }
-.tab.loading .tab-dot::after {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 10%, currentColor 85%, transparent 86%);
-  -webkit-mask: radial-gradient(circle, transparent 52%, #000 56%);
-  mask: radial-gradient(circle, transparent 52%, #000 56%);
-}
-.tab.loading .tab-dot { color: transparent; filter: none; }
-.tab.loading .tab-dot::after { content: ""; color: var(--crystal-ink); animation: artemis-spin .75s linear infinite; }
-@keyframes artemis-spin { to { transform: rotate(360deg); } }
+/* Page loading. Tab buffering draws a bar along the bottom of the loading tab. */
+.tab { position: relative; }
+.tab-dot { display: none; flex: 0 0 auto; width: 16px; height: 16px; place-items: center; font-size: 12px; font-weight: 700; }
+.tab.pinned .tab-dot { display: inline-grid; }
+.tab-buffer { display: none; position: absolute; left: 10px; right: 10px; bottom: 4px; height: 2px; overflow: hidden; border-radius: 2px; background: rgba(255,255,255,.22); pointer-events: none; }
+:root[data-load-style="tab"] .tab.loading .tab-buffer { display: block; }
+.tab-buffer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 42%; background: #fff; animation: tab-buffer 1.05s ease-in-out infinite; }
+@keyframes tab-buffer { from { transform: translateX(-120%); } to { transform: translateX(280%); } }
 .reload.stop { font-size: 15px; }
 
 .tab-layout-picker span { display: flex; gap: 7px; }
@@ -452,7 +456,8 @@ body:has(.new-tab-home) {
   transition: transform .32s var(--liquid-ease), opacity .42s ease .18s;
 }
 :root[data-load-style="pill"] .load-bar,
-:root[data-load-style="address"] .load-bar { display: none; }
+:root[data-load-style="address"] .load-bar,
+:root[data-load-style="tab"] .load-bar { display: none; }
 .address-form > .load-fill {
   position: absolute;
   z-index: 0;
@@ -541,7 +546,6 @@ body:has(.new-tab-home) {
 :root[data-reduce-motion="on"] *,
 :root[data-reduce-motion="on"] *::before,
 :root[data-reduce-motion="on"] *::after { animation: none !important; transition: none !important; }
-.tab.loading .tab-dot::after { animation: artemis-spin .75s linear infinite !important; }
 
 /* About. */
 .about-hero {
@@ -651,6 +655,7 @@ body:has(.new-tab-home) {
 .tab.pinned .tab-close,
 :root:not([data-tab-layout="vertical"]) .tab.pinned.audible .tab-dot,
 :root:not([data-tab-layout="vertical"]) .tab.pinned.muted .tab-dot { display: none; }
+:root[data-load-style="tab"] .tab.loading { padding-bottom: 4px; }
 
 /* Flat glass buttons in Settings and the Library: no lift or shadow, a brighter pane on hover. */
 .control-page .secondary-button {
@@ -889,11 +894,11 @@ body:has(.new-tab-home) {
 :root[data-theme-background] body:has(.new-tab-home) { background: var(--theme-background); background-attachment: fixed; }
 :root[data-theme-background] body::before { display: none; }
 :root[data-theme-background] body::after {
-  background: radial-gradient(ellipse 60% 50% at 50% 42%, rgba(0,0,0,.2), transparent 75%), linear-gradient(180deg, rgba(0,0,0,.14), transparent 30%);
+  background: linear-gradient(180deg, rgba(0, 0, 0, .5), rgba(0, 0, 0, .36) 18%, rgba(0, 0, 0, .36) 78%, rgba(0, 0, 0, .52));
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-:root[data-theme-background="light"] body::after { background: radial-gradient(ellipse 60% 50% at 50% 42%, rgba(255,255,255,.28), transparent 75%); }
+:root[data-theme-background="light"] body::after { background: linear-gradient(180deg, rgba(0, 0, 0, .34), rgba(0, 0, 0, .22) 22%, rgba(0, 0, 0, .22) 76%, rgba(0, 0, 0, .4)); }
 :root[data-theme-background="dark"] { color-scheme: dark; --section-text: rgba(255,255,255,.86); --dial-background: linear-gradient(135deg, rgba(255,255,255,.18), rgba(255,255,255,.07)); --dial-border: rgba(255,255,255,.26); }
 :root[data-theme-background="light"] { color-scheme: light; --section-text: rgba(20,20,22,.8); --dial-background: linear-gradient(135deg, rgba(255,255,255,.62), rgba(255,255,255,.3)); --dial-border: rgba(0,0,0,.12); }
 :root[data-theme-background] .site-dial,
@@ -901,6 +906,34 @@ body:has(.new-tab-home) {
 :root[data-theme-background] .empty-start-section { backdrop-filter: blur(24px) saturate(1.5); -webkit-backdrop-filter: blur(24px) saturate(1.5); }
 :root[data-theme-background="light"] .new-tab-address-form { border-color: rgba(0,0,0,.12); background: linear-gradient(122deg, rgba(255,255,255,.66), rgba(255,255,255,.4)); }
 :root[data-theme-background="light"] .current-time { text-shadow: 0 2px 18px rgba(255,255,255,.4); }
+
+:root[data-daily-wallpaper="on"] body:has(.new-tab-home) { background: #111; }
+:root[data-daily-wallpaper="on"] body::before {
+  display: block;
+  inset: 0;
+  background-image: var(--wallpaper-image);
+  background-position: center;
+  background-size: cover;
+  filter: brightness(.78);
+  opacity: 1;
+  transform: none;
+}
+:root[data-daily-wallpaper="on"] body::after {
+  background: linear-gradient(180deg, rgba(0, 0, 0, .5), rgba(0, 0, 0, .34) 18%, rgba(0, 0, 0, .34) 78%, rgba(0, 0, 0, .52));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-daily-wallpaper="on"] .new-tab-address-form,
+:root[data-theme-background] .new-tab-address-form {
+  border-color: rgba(255, 255, 255, .38);
+  background: linear-gradient(122deg, rgba(16, 16, 18, .62), rgba(16, 16, 18, .46));
+}
+:root[data-daily-wallpaper="on"] {
+  color-scheme: dark;
+  --text-primary: rgba(255, 255, 255, .96);
+  --text-secondary: rgba(255, 255, 255, .76);
+  --section-text: rgba(255, 255, 255, .84);
+}
 
 .customize-theme {
   position: fixed;

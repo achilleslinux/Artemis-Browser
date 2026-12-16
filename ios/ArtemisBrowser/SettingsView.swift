@@ -30,6 +30,7 @@ struct SettingsView: View {
             List {
                 Section("Library") {
                     NavigationLink("History") { HistorySettings() }
+                    NavigationLink("Activity") { ActivityDashboard() }
                     NavigationLink("Downloads") { DownloadsSettings() }
                     NavigationLink("Bookmarks") { BookmarksLibrary() }
                 }
@@ -132,6 +133,14 @@ private struct AppearanceSettings: View {
                 Text("System follows the iPhone appearance.")
             }
             Section {
+                Toggle("Force dark mode", isOn: model.store.setting(\.forceDarkPages))
+                    .onChange(of: model.store.document.settings.forceDarkPages) { _, _ in
+                        model.applyForceDark(reload: true)
+                    }
+            } footer: {
+                Text("Pages use their dark theme. Pages that only have a light theme are darkened.")
+            }
+            Section {
                 Picker("Tab layout", selection: model.store.setting(\.tabLayout)) {
                     Text("Automatic").tag("automatic")
                     Text("Horizontal").tag("horizontal")
@@ -141,6 +150,18 @@ private struct AppearanceSettings: View {
                 Text("Tab layout")
             } footer: {
                 Text("Automatic uses a top strip in portrait and a side strip in landscape, so the page keeps its width.")
+            }
+            Section {
+                Picker("Page loading", selection: model.store.setting(\.loadStyle)) {
+                    Text("Buffering").tag("buffer")
+                    Text("Tab").tag("tab")
+                    Text("Pill").tag("pill")
+                    Text("Full bar").tag("address")
+                }
+            } header: {
+                Text("Page loading")
+            } footer: {
+                Text("Buffering draws a bar across the top of the page. Tab draws that bar inside the tab that is loading. Pill and Full bar use the address field.")
             }
             Section {
                 Picker("Address bar", selection: model.store.setting(\.addressBar)) {
@@ -539,6 +560,74 @@ private struct BookmarksLibrary: View {
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !text.isEmpty else { return items }
         return items.filter { $0.title.lowercased().contains(text) || $0.url.lowercased().contains(text) }
+    }
+}
+
+private struct ActivityDashboard: View {
+    @Environment(BrowserModel.self) private var model
+    @State private var range = ActivityRange.day
+    @State private var selected = ""
+
+    var body: some View {
+        let enabled = model.store.document.settings.activityDashboard
+        let report = model.store.activityReport(range)
+        List {
+            Section {
+                Toggle("Activity dashboard", isOn: model.store.setting(\.activityDashboard))
+            } footer: {
+                Text("Shows which websites you open most. Turning this off hides the chart. History itself stays.")
+            }
+            if enabled {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ActivityRange.allCases) { item in
+                            Button(item.title) { range = item }
+                                .buttonStyle(.bordered)
+                                .tint(range == item ? Color.primary : Color.secondary)
+                        }
+                    }
+                }
+                .listRowSeparator(.hidden)
+                if report.total == 0 {
+                    Text("No visits in this period.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Section {
+                        Text("\(report.total) \(report.total == 1 ? "visit" : "visits"). Tap a bar to see its count.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        ForEach(report.sites) { site in
+                            Button {
+                                selected = selected == site.site ? "" : site.site
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(site.site).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                                    GeometryReader { geo in
+                                        Capsule()
+                                            .fill(Color.primary.opacity(0.16))
+                                            .overlay(alignment: .leading) {
+                                                Capsule()
+                                                    .fill(Color.primary.opacity(0.85))
+                                                    .frame(width: max(8, geo.size.width * site.share))
+                                            }
+                                    }
+                                    .frame(height: 10)
+                                    if selected == site.site {
+                                        Text("\(site.visits) \(site.visits == 1 ? "visit" : "visits")")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Activity")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

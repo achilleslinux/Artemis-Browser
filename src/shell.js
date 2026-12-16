@@ -21,9 +21,11 @@ const controlPage = document.querySelector('#control-page');
 const closeControlPage = document.querySelector('#close-control-page');
 const controlSections = {
   history: document.querySelector('#history-section'),
+  activity: document.querySelector('#activity-section'),
   downloads: document.querySelector('#downloads-section'),
   bookmarks: document.querySelector('#bookmarks-section'),
   notes: document.querySelector('#notes-section'),
+  passwords: document.querySelector('#passwords-section'),
   appearance: document.querySelector('#appearance-section'),
   themes: document.querySelector('#themes-section'),
   search: document.querySelector('#search-section'),
@@ -101,27 +103,33 @@ function activeTab() {
   return state.tabs.find((tab) => tab.id === state.activeTabId);
 }
 
+function chromeTab() {
+  return state.tabs.find((tab) => tab.id === state.focusedTabId) || activeTab();
+}
+
 function render(nextState) {
+  if (!nextState || !Array.isArray(nextState.tabs)) return;
   state = nextState;
-  const active = activeTab();
+  const active = chromeTab();
   // Keep close-button nodes stable when loading/title events update the strip.
   // Replacing a pressed button between pointerdown and click loses the click.
   const existing = new Map([...tabStrip.querySelectorAll('.tab')].map((node) => [node.dataset.tabId, node]));
-  state.tabs.forEach((tab, index) => {
+  state.tabs.forEach((tab) => {
     const node = existing.get(tab.id) || makeTab(tab);
     existing.delete(tab.id);
     updateTabNode(node, tab);
     const selected = tab.id === state.activeTabId;
     node.classList.toggle('active', selected);
+    node.classList.toggle('focused', tab.id === state.focusedTabId);
+    node.classList.toggle('split', Boolean(tab.split));
     node.classList.toggle('loading', Boolean(tab.isLoading));
     node.setAttribute('aria-selected', String(selected));
     node.tabIndex = selected ? 0 : -1;
     node.title = tab.title;
     node.querySelector('.tab-title').textContent = tab.title;
     node.querySelector('.tab-close').setAttribute('aria-label', `Close ${tab.title}`);
-    // Keep the new-tab button immediately after the last tab.
-    const current = tabStrip.children[index];
-    if (current !== node) tabStrip.insertBefore(node, current || newTab);
+    // Keep the new-tab button immediately after the last tab. Spaces stay in front.
+    if (node.nextElementSibling !== newTab) tabStrip.insertBefore(node, newTab);
   });
   for (const node of existing.values()) node.remove();
 
@@ -158,6 +166,10 @@ function updateTabNode(node, tab) {
   node.classList.toggle('pinned', Boolean(tab.pinned));
   node.classList.toggle('audible', Boolean(tab.audible));
   node.classList.toggle('muted', Boolean(tab.muted));
+  const dot = node.querySelector('.tab-dot');
+  const mark = tab.pinned ? (tab.title || 'Tab').trim().charAt(0).toUpperCase() : '';
+  dot.textContent = mark;
+  dot.hidden = !mark;
   const audio = node.querySelector('.tab-audio');
   audio.hidden = !tab.audible && !tab.muted;
   audio.setAttribute('aria-label', tab.muted ? 'Unmute tab' : 'Mute tab');
@@ -175,7 +187,10 @@ function makeTab(tab) {
 
   const dot = document.createElement('span');
   dot.className = 'tab-dot';
-  dot.textContent = '✦';
+  dot.hidden = true;
+  const buffer = document.createElement('span');
+  buffer.className = 'tab-buffer';
+  buffer.setAttribute('aria-hidden', 'true');
   const title = document.createElement('span');
   title.className = 'tab-title';
   title.textContent = tab.title;
@@ -195,7 +210,7 @@ function makeTab(tab) {
     window.artemis.toggleMute(tab.id);
   });
 
-  element.append(dot, title, audio, close);
+  element.append(dot, title, audio, close, buffer);
   element.addEventListener('click', () => {
     window.artemis.activateTab(tab.id);
     concealVerticalTabs();
@@ -225,7 +240,98 @@ function makeTab(tab) {
 
 addressForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  const value = address.value.trim();
+  const picked = highlightedSuggestion();
+  const value = picked ? (picked.kind === 'history' ? picked.url : picked.title) : address.value.trim();
+  hideSuggestions();
+  if (value) window.artemis.navigate(value);
+  address.blur();
+});
+
+let suggestItems = [];
+let suggestIndex = -1;
+let suggestToken = 0;
+let suggestTimer;
+
+function hideSuggestions() {
+  suggestToken += 1;
+  suggestItems = [];
+  suggestIndex = -1;
+  window.artemis.suggestPanel(null);
+}
+
+function highlightedSuggestion() {
+  return suggestIndex >= 0 ? suggestItems[suggestIndex] : null;
+}
+
+function suggestionAnchor() {
+  const rect = addressForm.getBoundingClientRect();
+  const root = getComputedStyle(document.documentElement);
+  const form = getComputedStyle(addressForm);
+  const parsedRadius = parseFloat(form.borderRadius);
+  const radius = Math.min(Number.isFinite(parsedRadius) ? parsedRadius : 18, rect.height / 2);
+  return {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+    look: {
+      tint: root.getPropertyValue('--pane-tint').trim() || '198, 200, 206',
+      radius,
+      color: root.getPropertyValue('--text-primary').trim(),
+      muted: root.getPropertyValue('--text-secondary').trim()
+    }
+  };
+}
+
+function paintSuggestions() {
+  if (!suggestItems.length) {
+    window.artemis.suggestPanel(null);
+    return;
+  }
+  window.artemis.suggestPanel({ items: suggestItems, index: suggestIndex, anchor: suggestionAnchor() });
+}
+
+function scheduleSuggestions() {
+  clearTimeout(suggestTimer);
+  const query = address.value.trim();
+  if (!query || document.activeElement !== address) {
+    hideSuggestions();
+    return;
+  }
+  suggestTimer = setTimeout(async () => {
+    const token = ++suggestToken;
+    const result = await window.artemis.suggest(query);
+    if (token !== suggestToken || document.activeElement !== address || address.value.trim() !== query) return;
+    suggestItems = Array.isArray(result?.items) ? result.items : [];
+    suggestIndex = -1;
+    paintSuggestions();
+  }, 160);
+}
+
+address.addEventListener('input', scheduleSuggestions);
+address.addEventListener('focus', scheduleSuggestions);
+address.addEventListener('keydown', (event) => {
+  if (!suggestItems.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    suggestIndex = Math.min(suggestItems.length - 1, suggestIndex + 1);
+    paintSuggestions();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    suggestIndex = Math.max(-1, suggestIndex - 1);
+    paintSuggestions();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    hideSuggestions();
+  }
+});
+address.addEventListener('blur', () => setTimeout(hideSuggestions, 120));
+window.addEventListener('resize', () => {
+  if (suggestItems.length) paintSuggestions();
+});
+window.artemis.onSuggestionChosen((item) => {
+  const value = item?.kind === 'history' ? item.url : item?.title;
+  hideSuggestions();
   if (value) window.artemis.navigate(value);
   address.blur();
 });
@@ -567,9 +673,58 @@ function selectControlSection(section) {
   if (selected === 'themes') refreshThemes();
   if (selected === 'lock') window.artemis.getLock().then(renderLockSettings);
   if (selected === 'notes') notesNav.hidden = false;
+  if (selected === 'passwords') window.artemis.getPasswordState().then(renderPasswords);
   currentSection = selected;
   refreshLibrary(selected);
+  if (selected === 'activity') loadActivity();
 }
+
+let activityRange = 'day';
+
+async function loadActivity() {
+  const body = document.querySelector('#activity-body');
+  const summary = document.querySelector('#activity-summary');
+  const chart = document.querySelector('#activity-chart');
+  const enabled = latestAppearance?.activityDashboard !== false;
+  if (body) body.hidden = !enabled;
+  if (!enabled || !chart) return;
+  const report = await window.artemis.getActivity(activityRange);
+  if (!report || report.enabled === false) {
+    if (body) body.hidden = true;
+    return;
+  }
+  if (report.private) {
+    summary.textContent = 'A private window doesn’t keep an activity dashboard.';
+    chart.replaceChildren();
+    return;
+  }
+  const count = report.sites?.length || 0;
+  summary.textContent = report.total
+    ? `${report.total.toLocaleString()} ${report.total === 1 ? 'visit' : 'visits'} in this period. The chart shows your ${count} most opened ${count === 1 ? 'website' : 'websites'}.`
+    : 'No visits in this period.';
+  chart.replaceChildren(...(report.sites || []).map((site) => {
+    const row = element('div', 'activity-row');
+    row.append(element('span', 'activity-site', site.site));
+    const track = element('div', 'activity-track');
+    const bar = element('span', 'activity-bar');
+    bar.style.width = `${Math.max(6, Math.round((site.share || 0) * 100))}%`;
+    track.append(bar, element('span', 'activity-tip', `${Number(site.visits).toLocaleString()} ${site.visits === 1 ? 'visit' : 'visits'}`));
+    row.append(track);
+    return row;
+  }));
+}
+
+document.querySelectorAll('[data-activity-range]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activityRange = button.dataset.activityRange;
+    document.querySelectorAll('[data-activity-range]').forEach((other) => {
+      const selected = other === button;
+      other.classList.toggle('active', selected);
+      other.setAttribute('aria-pressed', String(selected));
+    });
+    loadActivity();
+  });
+});
 
 function applyPrivacy(privacy) {
   if (!privacy) return;
@@ -610,6 +765,15 @@ function blockerShield() {
   return '<svg class="blocker-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.4 13 3.2v4.3c0 3.2-2.1 5.5-5 6.9-2.9-1.4-5-3.7-5-6.9V3.2Z"/></svg>';
 }
 
+function updateBlockerCount(state) {
+  if (!state || !blockerStatus) return;
+  const count = state.counts?.[state.level];
+  const blocked = `${state.blocked} ${state.blocked === 1 ? 'request' : 'requests'} blocked since Artemis opened.`;
+  blockerStatus.textContent = count
+    ? `${state.levels.find((level) => level.id === state.level)?.title || 'This level'} starts from ${count} built-in domains. ${blocked}`
+    : blocked;
+}
+
 function renderBlocker(state) {
   if (!state) return;
   blockerState = state;
@@ -628,11 +792,7 @@ function renderBlocker(state) {
       <button class="secondary-button blocker-edit" type="button" data-edit-level="${blockerText(level.id)}">Edit</button>
     </label>`).join('');
   blockerLevels.innerHTML = cards + custom;
-  const count = state.counts?.[state.level];
-  const blocked = `${state.blocked} ${state.blocked === 1 ? 'request' : 'requests'} blocked since Artemis opened.`;
-  blockerStatus.textContent = count
-    ? `${state.levels.find((level) => level.id === state.level)?.title || 'This level'} starts from ${count} built-in domains. ${blocked}`
-    : blocked;
+  updateBlockerCount(state);
   if (blockerEditing) openBlockerEditor(blockerEditing);
 }
 
@@ -1169,7 +1329,7 @@ let loadBarTimer;
 let shownLoadStyle = null;
 
 function currentLoadStyle() {
-  return ['buffer', 'pill', 'address'].includes(latestAppearance?.loadStyle) ? latestAppearance.loadStyle : 'buffer';
+  return ['buffer', 'pill', 'address', 'tab'].includes(latestAppearance?.loadStyle) ? latestAppearance.loadStyle : 'buffer';
 }
 
 function syncLoadBar(loading) {
@@ -1177,6 +1337,12 @@ function syncLoadBar(loading) {
   const styleChanged = shownLoadStyle !== style;
   shownLoadStyle = style;
   document.documentElement.dataset.loadStyle = style;
+  if (style === 'tab') {
+    addressForm.classList.remove('load-active', 'load-done');
+    loadBar.classList.remove('active', 'done');
+    loadBar.hidden = true;
+    return;
+  }
   if (style === 'buffer') {
     addressForm.classList.remove('load-active', 'load-done');
     if (loading) {
@@ -1319,6 +1485,9 @@ function applyLayoutPreferences(appearance) {
   });
   syncVerticalTabs();
   document.documentElement.dataset.loadStyle = currentLoadStyle();
+  const activityBody = document.querySelector('#activity-body');
+  if (activityBody) activityBody.hidden = appearance.activityDashboard === false;
+  if (currentSection === 'activity' && appearance.activityDashboard !== false) loadActivity();
   syncLoadBar(addressForm.classList.contains('loading'));
   preferenceControls.forEach((control) => {
     const value = appearance[control.dataset.preference];
@@ -1743,15 +1912,143 @@ for (const [id, key] of [['#lock-on-startup', 'lockOnStartup'], ['#lock-on-sleep
     renderLockSettings(await window.artemis.setLockOption(key, event.target.checked));
   });
 }
+const passwordsPrivate = document.querySelector('#passwords-private');
+const passwordsSetup = document.querySelector('#passwords-setup');
+const passwordsLocked = document.querySelector('#passwords-locked');
+const passwordsOpen = document.querySelector('#passwords-open');
+const passwordsList = document.querySelector('#passwords-list');
+const passwordsSearch = document.querySelector('#passwords-search');
+let passwordQuery = '';
+
+function renderPasswords(state) {
+  if (!state) return;
+  const locked = Boolean(state.private || !state.enabled || state.locked);
+  passwordsPrivate.hidden = !state.private;
+  passwordsSetup.hidden = state.private || state.enabled;
+  passwordsLocked.hidden = state.private || !state.enabled || !state.locked;
+  passwordsOpen.hidden = locked;
+  if (locked) passwordsList.replaceChildren();
+  if (!locked) {
+    document.querySelector('#passwords-auto-lock').value = String(state.autoLockMinutes);
+    window.artemis.listPasswords(passwordQuery).then(renderPasswordList);
+  }
+}
+
+function renderPasswordList(entries) {
+  passwordsList.replaceChildren();
+  if (!entries.length) {
+    passwordsList.append(emptyState(passwordQuery ? 'No matching passwords.' : 'No saved passwords yet. Sign in on a site and Artemis will offer to save it.'));
+    return;
+  }
+  for (const entry of entries) {
+    const row = element('div', 'library-row');
+    const copy = element('div', 'library-copy');
+    copy.append(element('div', 'library-title', hostOf(entry.origin)), element('div', 'library-meta', entry.username || 'No username'));
+    const reveal = element('button', 'library-action', 'Show');
+    reveal.type = 'button';
+    reveal.addEventListener('click', async () => {
+      if (reveal.dataset.shown === '1') {
+        reveal.dataset.shown = '';
+        reveal.textContent = 'Show';
+        copy.querySelector('.library-secret')?.remove();
+        return;
+      }
+      const secret = await window.artemis.revealPassword(entry.id);
+      if (!secret) return;
+      copy.append(element('div', 'library-meta library-secret', secret));
+      reveal.dataset.shown = '1';
+      reveal.textContent = 'Hide';
+    });
+    const copyButton = element('button', 'library-action', 'Copy');
+    copyButton.type = 'button';
+    copyButton.addEventListener('click', async () => {
+      const result = await window.artemis.copyPassword(entry.id);
+      if (!result?.ok) return;
+      copyButton.textContent = 'Copied';
+      setTimeout(() => { copyButton.textContent = 'Copy'; }, 1500);
+    });
+    const remove = element('button', 'library-remove', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Delete password for ${hostOf(entry.origin)}`);
+    remove.addEventListener('click', async () => {
+      const result = await window.artemis.removePassword(entry.id);
+      if (result?.state) renderPasswords(result.state);
+    });
+    row.append(copy, reveal, copyButton, remove);
+    passwordsList.append(row);
+  }
+}
+
+passwordsSetup.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const password = document.querySelector('#passwords-setup-password').value;
+  const confirm = document.querySelector('#passwords-setup-confirm').value;
+  const feedback = document.querySelector('#passwords-setup-feedback');
+  if (password !== confirm) {
+    feedback.textContent = 'Those passwords don’t match.';
+    return;
+  }
+  const result = await window.artemis.setupPasswords(password);
+  feedback.textContent = result.error || 'Password lock is on. Saved logins stay on this Mac.';
+  if (result.state) {
+    passwordsSetup.reset();
+    renderPasswords(result.state);
+  }
+});
+passwordsLocked.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const result = await window.artemis.unlockPasswords(document.querySelector('#passwords-unlock-password').value);
+  document.querySelector('#passwords-unlock-feedback').textContent = result.error || '';
+  if (result.state) {
+    passwordsLocked.reset();
+    renderPasswords(result.state);
+  }
+});
+document.querySelector('#passwords-lock-now').addEventListener('click', async () => {
+  renderPasswords(await window.artemis.lockPasswords());
+});
+passwordsSearch.addEventListener('input', () => {
+  passwordQuery = passwordsSearch.value;
+  window.artemis.listPasswords(passwordQuery).then(renderPasswordList);
+});
+document.querySelector('#passwords-auto-lock').addEventListener('change', async (event) => {
+  renderPasswords(await window.artemis.setPasswordOption(Number(event.target.value)));
+});
+document.querySelector('#passwords-change').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const result = await window.artemis.changePasswordLock(
+    document.querySelector('#passwords-change-current').value,
+    document.querySelector('#passwords-change-next').value
+  );
+  document.querySelector('#passwords-change-feedback').textContent = result.error || 'Password changed.';
+  if (!result.error) document.querySelector('#passwords-change').reset();
+});
+document.querySelector('#passwords-disable').addEventListener('click', async () => {
+  const result = await window.artemis.disablePasswords(document.querySelector('#passwords-change-current').value);
+  if (result.canceled) return;
+  document.querySelector('#passwords-change-feedback').textContent = result.error || 'Password lock is off and saved logins were erased.';
+  if (result.state && !result.error) {
+    document.querySelector('#passwords-change').reset();
+    renderPasswords(result.state);
+  }
+});
+window.artemis.onPasswordsChanged((state) => {
+  if (currentSection === 'passwords') renderPasswords(state);
+});
+
 window.artemis.onLockChanged(applyLock);
 window.artemis.getLock().then(applyLock);
 
 window.artemis.onAppearanceChanged(applyLayoutPreferences);
+window.artemis.onBlockerChanged((next) => {
+  if (!next) return;
+  if (currentSection === 'blocker' && !blockerEditing) updateBlockerCount(next);
+  else if (blockerState) blockerState.blocked = next.blocked;
+});
 window.artemis.onLibraryChanged((kind) => {
   if (kind === 'bookmarks') refreshBookmarkViews();
   if (kind === 'notes') window.artemis.listNotes().then((notes) => { notesNav.hidden = !notes.length; });
 });
-window.artemis.listNotes().then((notes) => { notesNav.hidden = !notes.length; });
 window.artemis.onLibraryChanged(refreshLibrary);
 window.artemis.onDownloadsChanged(applyDownloadSummary);
 window.artemis.onDownloadStarted(() => {
@@ -1760,7 +2057,14 @@ window.artemis.onDownloadStarted(() => {
   void downloadsButton.offsetWidth;
   downloadsButton.classList.add('bounce');
 });
-window.artemis.getDownloadSummary().then(applyDownloadSummary);
+const whenIdle = (work) => {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => work(), { timeout: 900 });
+  else setTimeout(work, 240);
+};
+whenIdle(() => {
+  window.artemis.listNotes().then((notes) => { notesNav.hidden = !notes.length; });
+  window.artemis.getDownloadSummary().then(applyDownloadSummary);
+});
 
 window.artemis.onTabsChanged(render);
 window.artemis.onAddressFocus(() => {

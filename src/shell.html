@@ -95,8 +95,10 @@
       <aside class="control-sidebar">
         <div class="control-sidebar-heading">LIBRARY</div>
         <button class="control-nav" data-section="history" type="button">History</button>
+        <button class="control-nav" data-section="activity" type="button">Activity</button>
         <button class="control-nav" data-section="downloads" type="button">Downloads</button>
         <button class="control-nav" data-section="bookmarks" type="button">Bookmarks</button>
+        <button class="control-nav" data-section="passwords" type="button">Passwords</button>
         <button id="notes-nav" class="control-nav" data-section="notes" type="button" hidden>Notes</button>
         <div class="control-sidebar-heading">SETTINGS</div>
         <button class="control-nav active" data-section="appearance" type="button">Appearance</button>
@@ -113,6 +115,31 @@
         <button id="close-control-page" class="back-to-browser" type="button">‹ Back to browser</button>
       </aside>
       <main class="control-content">
+        <section id="activity-section" class="control-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>Activity.</h1>
+          <div class="settings-card">
+            <div>
+              <h2>Activity dashboard</h2>
+              <p>Show which websites you open most. Turning this off hides the chart. History itself stays.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="activityDashboard" aria-label="Activity dashboard" checked />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div id="activity-body">
+            <div class="activity-filters" role="radiogroup" aria-label="Activity period">
+              <button class="activity-filter active" type="button" data-activity-range="day" aria-pressed="true">Daily</button>
+              <button class="activity-filter" type="button" data-activity-range="month" aria-pressed="false">Monthly</button>
+              <button class="activity-filter" type="button" data-activity-range="half" aria-pressed="false">Half yearly</button>
+              <button class="activity-filter" type="button" data-activity-range="year" aria-pressed="false">Yearly</button>
+              <button class="activity-filter" type="button" data-activity-range="life" aria-pressed="false">Lifetime</button>
+            </div>
+            <p id="activity-summary" class="section-note"></p>
+            <div id="activity-chart" class="activity-chart"></div>
+          </div>
+        </section>
         <section id="history-section" class="control-section library-section" hidden>
           <p class="control-eyebrow">LIBRARY</p>
           <h1>History.</h1>
@@ -139,6 +166,82 @@
             <input id="notes-search" class="library-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search notes" aria-label="Search notes" />
           </div>
           <div id="notes-list" class="library-list" aria-live="polite"></div>
+        </section>
+        <section id="passwords-section" class="control-section library-section" hidden>
+          <p class="control-eyebrow">LIBRARY</p>
+          <h1>Passwords.</h1>
+          <div id="passwords-private" class="settings-card" hidden>
+            <div>
+              <h2>Private window</h2>
+              <p>Logins aren’t saved or filled in a private window. Open a normal window to use saved passwords.</p>
+            </div>
+          </div>
+          <form id="passwords-setup" class="settings-card passcode-card" hidden>
+            <div>
+              <h2>Password lock</h2>
+              <p>Saved logins stay on this Mac, encrypted with a password you choose. It is separate from the browser lock. Turning the lock off erases them.</p>
+            </div>
+            <div class="passcode-fields">
+              <input id="passwords-setup-password" class="text-input" type="password" autocomplete="new-password" minlength="4" maxlength="64" placeholder="Password" aria-label="Password" required />
+              <input id="passwords-setup-confirm" class="text-input" type="password" autocomplete="new-password" minlength="4" maxlength="64" placeholder="Confirm password" aria-label="Confirm password" required />
+              <div class="settings-buttons">
+                <button class="secondary-button" type="submit">Turn On Password Lock</button>
+              </div>
+            </div>
+            <p id="passwords-setup-feedback" class="settings-feedback" aria-live="polite"></p>
+          </form>
+          <form id="passwords-locked" class="settings-card passcode-card" hidden>
+            <div>
+              <h2>Passwords are locked</h2>
+              <p>Enter the password that locks your saved logins.</p>
+            </div>
+            <div class="passcode-fields">
+              <input id="passwords-unlock-password" class="text-input" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required />
+              <div class="settings-buttons">
+                <button class="secondary-button" type="submit">Unlock</button>
+              </div>
+            </div>
+            <p id="passwords-unlock-feedback" class="settings-feedback" aria-live="polite"></p>
+          </form>
+          <div id="passwords-open" hidden>
+            <div class="library-toolbar">
+              <input id="passwords-search" class="library-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search passwords" aria-label="Search passwords" />
+              <button id="passwords-lock-now" class="secondary-button" type="button">Lock now</button>
+            </div>
+            <div id="passwords-list" class="library-list" aria-live="polite"></div>
+            <div class="settings-card">
+              <div>
+                <h2>Lock automatically</h2>
+                <p>Lock saved logins after your Mac has been idle.</p>
+              </div>
+              <label class="select-control compact-select">
+                <span class="visually-hidden">Lock passwords after</span>
+                <select id="passwords-auto-lock" aria-label="Lock passwords after">
+                  <option value="0">Never</option>
+                  <option value="1">After 1 minute</option>
+                  <option value="5">After 5 minutes</option>
+                  <option value="15">After 15 minutes</option>
+                  <option value="30">After 30 minutes</option>
+                  <option value="60">After 1 hour</option>
+                </select>
+              </label>
+            </div>
+            <form id="passwords-change" class="settings-card passcode-card">
+              <div>
+                <h2>Change password</h2>
+                <p>Saved logins stay, encrypted with the new password.</p>
+              </div>
+              <div class="passcode-fields">
+                <input id="passwords-change-current" class="text-input" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" required />
+                <input id="passwords-change-next" class="text-input" type="password" autocomplete="new-password" minlength="4" maxlength="64" placeholder="New password" aria-label="New password" required />
+                <div class="settings-buttons">
+                  <button id="passwords-disable" class="secondary-button danger-button" type="button">Turn Off and Erase</button>
+                  <button class="secondary-button" type="submit">Change Password</button>
+                </div>
+              </div>
+              <p id="passwords-change-feedback" class="settings-feedback" aria-live="polite"></p>
+            </form>
+          </div>
         </section>
         <section id="bookmarks-section" class="control-section library-section" hidden>
           <p class="control-eyebrow">LIBRARY</p>
@@ -170,6 +273,16 @@
                 <span>System</span>
               </label>
             </fieldset>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Force dark mode</h2>
+              <p>Pages use their dark theme. Pages that only have a light theme are darkened as well.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="forceDarkPages" aria-label="Force dark mode on webpages" />
+              <span aria-hidden="true"></span>
+            </label>
           </div>
           <div class="settings-card tab-layout-card">
             <div>
@@ -220,12 +333,16 @@
           <div class="settings-card">
             <div>
               <h2>Page loading</h2>
-              <p>Buffering draws a bar across the top of the page. Pill fills a capsule in the address field. Full bar fills the whole address field.</p>
+              <p>Buffering draws a bar across the top of the page. Tab draws that bar inside the tab that is loading. Pill fills a capsule in the address field. Full bar fills the whole address field.</p>
             </div>
             <fieldset class="theme-picker" data-preference="loadStyle" aria-label="Page loading">
               <label class="theme-choice">
                 <input type="radio" name="load-style" value="buffer" checked />
                 <span>Buffering</span>
+              </label>
+              <label class="theme-choice">
+                <input type="radio" name="load-style" value="tab" />
+                <span>Tab</span>
               </label>
               <label class="theme-choice">
                 <input type="radio" name="load-style" value="pill" />
@@ -336,6 +453,16 @@
             </div>
             <label class="switch">
               <input type="checkbox" role="switch" data-preference="showSpeedDials" aria-label="Show speed dials" />
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="settings-card">
+            <div>
+              <h2>Daily Home photo</h2>
+              <p>Each morning the Home page shows Wikimedia Commons’ Picture of the Day. The pictures are free to reuse. This replaces a theme background on the Home page only.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" data-preference="dailyWallpaper" aria-label="Daily Home photo" />
               <span aria-hidden="true"></span>
             </label>
           </div>
