@@ -7,6 +7,7 @@ const print = document.querySelector('#print');
 const about = document.querySelector('#about');
 const find = document.querySelector('#find');
 const bookmarkTab = document.querySelector('#bookmark-tab');
+const notesItem = document.querySelector('#notes');
 
 function render(state) {
   if (!state) return;
@@ -21,8 +22,14 @@ function render(state) {
   find.disabled = state.locked || !state.canFind;
   bookmarkTab.disabled = state.locked || !state.canBookmark;
   bookmarkTab.querySelector('span').textContent = state.isBookmarked ? 'Remove bookmark' : 'Bookmark this tab';
+  notesItem.hidden = !state.hasNotes;
   fullScreen.setAttribute('aria-label', state.isFullScreen ? 'Exit full screen' : 'Enter full screen');
   about.querySelector('span').textContent = `About ${state.appName}`;
+  reportMenuSize();
+}
+
+function reportMenuSize() {
+  window.artemisMenu.resize(Math.ceil(menu.scrollHeight));
 }
 
 menu.addEventListener('click', (event) => {
@@ -37,7 +44,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
   event.preventDefault();
-  const items = [...menu.querySelectorAll('[data-command]:not(:disabled)')];
+  const items = [...menu.querySelectorAll('[data-command]:not(:disabled):not([hidden])')];
   const index = items.indexOf(document.activeElement);
   const step = event.key === 'ArrowDown' ? 1 : -1;
   items.at((index + step + items.length) % items.length)?.focus();
@@ -46,4 +53,4 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('blur', () => document.activeElement?.blur());
 window.artemisMenu.onState(render);
 window.artemisMenu.getState().then(render);
-window.artemisMenu.resize(menu.getBoundingClientRect().height);
+reportMenuSize();

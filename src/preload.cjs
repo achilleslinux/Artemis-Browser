@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('artemis', {
   findStep: (forward) => ipcRenderer.send('find:step', forward),
   closeFind: () => ipcRenderer.send('find:close'),
   listHistory: (query) => ipcRenderer.invoke('history:list', query),
+  suggest: (query) => ipcRenderer.invoke('omnibox:suggest', query),
+  getActivity: (range) => ipcRenderer.invoke('activity:get', range),
   removeHistoryEntry: (id) => ipcRenderer.invoke('history:remove', id),
   clearHistory: () => ipcRenderer.invoke('history:clear'),
   listDownloads: () => ipcRenderer.invoke('downloads:list'),
@@ -49,6 +51,28 @@ contextBridge.exposeInMainWorld('artemis', {
   downloadAction: (id, action) => ipcRenderer.invoke('downloads:act', id, action),
   clearDownloads: () => ipcRenderer.invoke('downloads:clear'),
   openDownloadsFolder: () => ipcRenderer.send('downloads:open-folder'),
+  listNotes: (query) => ipcRenderer.invoke('notes:list', query),
+  removeNote: (id) => ipcRenderer.invoke('notes:remove', id),
+  getPasswordState: () => ipcRenderer.invoke('passwords:state'),
+  setupPasswords: (password) => ipcRenderer.invoke('passwords:setup', password),
+  unlockPasswords: (password) => ipcRenderer.invoke('passwords:unlock', password),
+  lockPasswords: () => ipcRenderer.invoke('passwords:lock'),
+  changePasswordLock: (current, next) => ipcRenderer.invoke('passwords:change', current, next),
+  disablePasswords: (password) => ipcRenderer.invoke('passwords:disable', password),
+  setPasswordOption: (minutes) => ipcRenderer.invoke('passwords:option', minutes),
+  listPasswords: (query) => ipcRenderer.invoke('passwords:list', query),
+  revealPassword: (id) => ipcRenderer.invoke('passwords:reveal', id),
+  removePassword: (id) => ipcRenderer.invoke('passwords:remove', id),
+  copyPassword: (id) => ipcRenderer.invoke('passwords:copy', id),
+  activateSpace: (id) => ipcRenderer.send('spaces:activate', id),
+  addSpace: (name) => ipcRenderer.invoke('spaces:add', name),
+  renameSpace: (id, name) => ipcRenderer.invoke('spaces:rename', id, name),
+  removeSpace: (id) => ipcRenderer.invoke('spaces:remove', id),
+  onPasswordsChanged: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('passwords:changed', listener);
+    return () => ipcRenderer.removeListener('passwords:changed', listener);
+  },
   listBookmarks: (query) => ipcRenderer.invoke('bookmarks:list', query),
   toggleBookmark: () => ipcRenderer.invoke('bookmarks:toggle-active'),
   renameBookmark: (id, title) => ipcRenderer.invoke('bookmarks:rename', id, title),
@@ -57,6 +81,11 @@ contextBridge.exposeInMainWorld('artemis', {
   importBookmarks: () => ipcRenderer.invoke('bookmarks:import'),
   exportBookmarks: () => ipcRenderer.invoke('bookmarks:export'),
   setPreference: (key, value) => ipcRenderer.invoke('appearance:set-preference', key, value),
+  setSidebarRevealed: (revealed) => ipcRenderer.send('chrome:sidebar-revealed', revealed === true),
+  copyPage: () => ipcRenderer.invoke('page:copy'),
+  pastePage: () => ipcRenderer.invoke('page:paste'),
+  screenshotPage: () => ipcRenderer.invoke('page:screenshot'),
+  savePage: () => ipcRenderer.invoke('page:save'),
   stop: () => ipcRenderer.send('tabs:stop'),
   tabContextMenu: (id) => ipcRenderer.send('tabs:context-menu', id),
   getWindowInfo: () => ipcRenderer.invoke('window:info'),
@@ -137,9 +166,20 @@ contextBridge.exposeInMainWorld('artemis', {
   openOnboarding: () => ipcRenderer.invoke('onboarding:open'),
   completeOnboarding: () => ipcRenderer.invoke('onboarding:complete'),
   toggleAppMenu: (anchor) => ipcRenderer.send('app-menu:toggle', anchor),
+  suggestPanel: (payload) => ipcRenderer.send('omnibox:panel', payload),
+  onSuggestionChosen: (callback) => {
+    const listener = (_event, item) => callback(item);
+    ipcRenderer.on('omnibox:chosen', listener);
+    return () => ipcRenderer.removeListener('omnibox:chosen', listener);
+  },
   resetZoom: () => ipcRenderer.send('tabs:zoom-reset'),
   getAbout: () => ipcRenderer.invoke('app:about'),
   getBlocker: () => ipcRenderer.invoke('blocker:get'),
+  onBlockerChanged: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('blocker:changed', listener);
+    return () => ipcRenderer.removeListener('blocker:changed', listener);
+  },
   setBlockerLevel: (level) => ipcRenderer.invoke('blocker:set-level', level),
   saveBlockerEdit: (level, blockText, allowText) => ipcRenderer.invoke('blocker:save-edit', level, blockText, allowText),
   addBlockerLevel: (name, domains) => ipcRenderer.invoke('blocker:add-custom', name, domains),

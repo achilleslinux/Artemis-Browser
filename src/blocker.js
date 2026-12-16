@@ -89,6 +89,17 @@ class AdBlocker {
     this.blocked = 0;
     this.painted = new WeakMap();
     this.onChange = null;
+    this.onBlocked = null;
+    this.blockNotice = null;
+  }
+
+  noteBlocked() {
+    this.blocked += 1;
+    if (this.blockNotice) return;
+    this.blockNotice = setTimeout(() => {
+      this.blockNotice = null;
+      this.onBlocked?.(this.blocked);
+    }, 200);
   }
 
   file() {
@@ -140,21 +151,23 @@ class AdBlocker {
       browserSession.webRequest.onBeforeRequest(null);
       return;
     }
-    browserSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
-      let pageURL = '';
-      try { pageURL = details.webContents?.getURL?.() || ''; } catch { pageURL = ''; }
-      if (!pageURL) pageURL = details.referrer || '';
-      const custom = this.custom.find((item) => item.id === this.level) || null;
-      const edits = custom ? { block: [], allow: [] } : (this.edits[this.level] || { block: [], allow: [] });
-      const block = shouldBlock({
-        url: details.url,
-        resourceType: details.resourceType,
-        pageURL,
-        level: custom ? 'custom' : this.level,
-        edits,
-        custom
-      });
-      if (block) this.blocked += 1;
+    browserSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+      let block = false;
+      try {
+        const custom = this.custom.find((item) => item.id === this.level) || null;
+        const edits = custom ? { block: [], allow: [] } : (this.edits[this.level] || { block: [], allow: [] });
+        block = shouldBlock({
+          url: details.url,
+          resourceType: details.resourceType,
+          pageURL: details.referrer || '',
+          level: custom ? 'custom' : this.level,
+          edits,
+          custom
+        });
+        if (block) this.noteBlocked();
+      } catch {
+        block = false;
+      }
       callback(block ? { cancel: true } : {});
     });
   }

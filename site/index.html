@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Artemis Browser</title>
-  <meta name="description" content="Artemis is a glass browser for Apple silicon Macs. Themes, private sessions, profiles, and a lock, with the latest DMG one click away.">
+  <meta name="description" content="Artemis is a glass browser for Apple silicon Macs and iPhone. History suggestions, private sessions, split view, and a lock. The latest DMG is one click away.">
   <link rel="icon" href="icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -16,6 +16,7 @@
     <span class="orb orb-a"></span>
     <span class="orb orb-b"></span>
     <span class="orb orb-c"></span>
+    <span class="glow"></span>
   </div>
 
   <header class="bar">
@@ -24,6 +25,7 @@
       Artemis
     </a>
     <nav>
+      <a href="#product">Product</a>
       <a href="#features">Features</a>
       <a href="#download">Download</a>
     </nav>
@@ -31,27 +33,22 @@
 
   <main id="top">
     <section class="hero">
-      <img class="mark" src="icon.png" alt="Artemis Browser icon">
-      <p class="eyebrow">Apple silicon</p>
-      <h1>A browser made of glass.</h1>
-      <p class="lede">Artemis stays out of the way. The window takes on the light around it, and the things you open stay on your Mac.</p>
-      <div class="actions">
-        <a class="download" data-download href="https://github.com/achilleslinux/Artemis-Browser/releases/latest">
-          <span data-download-label>Download for Mac</span>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9.2M6.2 9.2 10 13l3.8-3.8M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
-        <a class="quiet" href="https://github.com/achilleslinux/Artemis-Browser">Source</a>
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="live"></span> Apple silicon and iPhone</p>
+        <h1><span class="shine">A browser made of glass.</span></h1>
+        <p class="lede">The frame takes on the light around it. Suggestions start with your history. What you open stays on the device.</p>
+        <div class="actions">
+          <a class="download" data-download href="https://github.com/achilleslinux/Artemis-Browser/releases/latest">
+            <span data-download-label>Download for Mac</span>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9.2M6.2 9.2 10 13l3.8-3.8M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="quiet" href="https://github.com/achilleslinux/Artemis-Browser">Source</a>
+        </div>
+        <p class="fine" data-download-note>The button uses the latest Apple silicon DMG on GitHub.</p>
       </div>
-      <p class="fine" data-download-note>The button uses the latest Apple silicon DMG on GitHub.</p>
-    </section>
 
-    <section class="stage" id="features">
-      <div class="stage-copy reveal">
-        <p class="eyebrow">Liquid Glass</p>
-        <h2>Light on the frame, not a coat of plastic.</h2>
-        <p>Controls are clear glass with a bright rim. Tabs spring into place. Drag any empty part of the toolbar to move the window, and double-click it to zoom.</p>
-      </div>
-      <div class="window reveal" aria-hidden="true">
+      <div class="window" id="product" aria-hidden="true">
+        <div class="sheen"></div>
         <div class="window-top">
           <span class="dots"><i></i><i></i><i></i></span>
           <div class="tabs">
@@ -61,10 +58,19 @@
             <span class="slider"></span>
           </div>
         </div>
-        <div class="omnibox"><span class="pulse"></span><em>Search or enter address</em></div>
+        <div class="omnibox">
+          <span class="pulse"></span>
+          <span class="typed" data-typed>wiki</span>
+          <span class="caret"></span>
+        </div>
+        <ul class="suggest" data-suggest>
+          <li class="on"><strong>Wikipedia</strong><em>wikipedia.org</em></li>
+          <li><strong>Wikipedia, the free encyclopedia</strong><em>en.wikipedia.org</em></li>
+          <li><strong>wiki</strong><em>Google</em></li>
+        </ul>
         <div class="canvas">
           <p class="clock">9:41</p>
-          <p class="day">Monday</p>
+          <p class="day">Today</p>
           <div class="dials">
             <span style="--h:210"></span>
             <span style="--h:280"></span>
@@ -75,38 +81,55 @@
       </div>
     </section>
 
-    <section class="grid">
-      <article class="card reveal">
-        <h3>Themes</h3>
-        <p>Twelve gradients, a photo from your Mac, a frame color, or a theme from the Chrome Web Store. The toolbar takes on the color you pick.</p>
+    <div class="ribbon" aria-hidden="true">
+      <div class="ribbon-track">
+        <span>History first</span><span>Liquid Glass</span><span>Split view</span><span>Private sessions</span><span>Activity</span><span>Passwords</span><span>Ad blocker</span><span>On your Mac</span>
+        <span>History first</span><span>Liquid Glass</span><span>Split view</span><span>Private sessions</span><span>Activity</span><span>Passwords</span><span>Ad blocker</span><span>On your Mac</span>
+      </div>
+    </div>
+
+    <section class="bento" id="features">
+      <article class="card wide reveal">
+        <p class="eyebrow">Suggestions</p>
+        <h2>Your history, then the web.</h2>
+        <p>Matches from pages you have opened come first. Google is asked only when history has nothing, and never from a private window.</p>
       </article>
       <article class="card reveal">
-        <h3>Tabs that fit</h3>
-        <p>A strip across the top, a sidebar down the side, or automatic as the window changes shape. The address bar can sit at the bottom.</p>
+        <h3>Activity</h3>
+        <p>The sites you open most, by day, month, half year, year, or lifetime. Counts appear when you hover. The chart can be switched off.</p>
+        <div class="meters" aria-hidden="true">
+          <span style="--w:92%"><i></i></span>
+          <span style="--w:64%"><i></i></span>
+          <span style="--w:41%"><i></i></span>
+        </div>
+      </article>
+      <article class="card reveal">
+        <h3>Split view</h3>
+        <p>Two pages, side by side. The address bar follows the pane you are using.</p>
       </article>
       <article class="card reveal">
         <h3>Private, then gone</h3>
-        <p>A private window keeps pages out of history. A timed session closes itself after 10 minutes, 30 minutes, an hour, or two, and erases what it held.</p>
+        <p>A private window keeps pages out of history. A timed session closes itself and erases what it held.</p>
       </article>
       <article class="card reveal">
-        <h3>Profiles</h3>
-        <p>Personal, work, and school open in their own windows, each with its own theme, history, bookmarks, and cookies.</p>
+        <h3>A lock and a vault</h3>
+        <p>A passcode hides every window. Saved passwords stay on the device, with the history and bookmarks.</p>
       </article>
       <article class="card reveal">
-        <h3>A lock</h3>
-        <p>A passcode hides every window. Artemis can lock when the Mac sleeps, after you step away, or each time it starts.</p>
+        <h3>Themes</h3>
+        <p>Gradients, a photo, a pane color, or a theme from the Chrome Web Store. The toolbar takes on the color you pick.</p>
+      </article>
+      <article class="card reveal">
+        <h3>Tabs that fit</h3>
+        <p>A strip, a sidebar, or automatic as the window changes. Pin a tab. Put the address bar at the bottom.</p>
       </article>
       <article class="card reveal">
         <h3>Ad blocker</h3>
-        <p>Built in and shared across profiles, including private windows. Strong is the default. You can turn it down, or up.</p>
+        <p>Built in and shared across profiles, including private windows. Strong is the default.</p>
       </article>
       <article class="card reveal">
-        <h3>Extensions</h3>
-        <p>On Mac, open the Chrome Web Store and add an extension. Artemis asks before it grants access.</p>
-      </article>
-      <article class="card reveal">
-        <h3>Downloads</h3>
-        <p>Progress and speed in the download list, pause and resume, and several connections at once for a large file.</p>
+        <h3>On iPhone too</h3>
+        <p>The same browsing model: tabs, private tabs, split view, suggestions, activity, and the lock. Extensions stay on the Mac.</p>
       </article>
     </section>
 
@@ -123,7 +146,7 @@
   </main>
 
   <footer>
-    <p>Authored by Avinash Kumar</p>
+    <p>Authored by Avinash Kumar aka Achilles' HEEL</p>
   </footer>
   <script src="site.js"></script>
 </body>

@@ -1,12 +1,15 @@
 const currentTime = document.querySelector('#current-time');
+const currentDate = document.querySelector('#current-date');
 const addressForm = document.querySelector('#new-tab-address-form');
 const address = document.querySelector('#new-tab-address');
-const speedDials = document.querySelector('#speed-dials');
+const shortcutRow = document.querySelector('#shortcut-row');
 const frequentlyVisited = document.querySelector('#frequently-visited');
 const addSpeedDial = document.querySelector('#add-speed-dial');
-const speedDialSection = speedDials.closest('.start-section');
-const recentSection = frequentlyVisited.closest('.start-section');
+const recentSection = document.querySelector('#sites-extra');
+const photoSource = document.querySelector('#photo-source');
 let clock24Hour = false;
+let dailyEnabled = true;
+let photoPage = '';
 const SEARCH_ENGINE_NAMES = { google: 'Google', bing: 'Bing', ecosia: 'Ecosia', startpage: 'Startpage' };
 
 function renderClock(now = new Date()) {
@@ -14,6 +17,11 @@ function renderClock(now = new Date()) {
     hour: clock24Hour ? '2-digit' : 'numeric',
     minute: '2-digit',
     hourCycle: clock24Hour ? 'h23' : 'h12'
+  }).format(now);
+  currentDate.textContent = new Intl.DateTimeFormat(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric'
   }).format(now);
 }
 
@@ -32,27 +40,61 @@ async function applyAppearance(appearance) {
   document.documentElement.style.setProperty('--glass-opacity', String((appearance?.glassOpacity ?? 14) / 100));
   document.documentElement.dataset.reduceMotion = appearance?.reduceMotion ? 'on' : 'off';
   currentTime.hidden = appearance?.showClock === false;
-  speedDialSection.hidden = appearance?.showSpeedDials === false;
+  currentDate.hidden = appearance?.showClock === false;
+  shortcutRow.hidden = appearance?.showSpeedDials === false;
   recentSection.hidden = appearance?.showRecentSites === false;
   if (clock24Hour !== (appearance?.clock24Hour === true)) {
     clock24Hour = appearance?.clock24Hour === true;
     renderClock();
   }
+  const nextDaily = appearance?.dailyWallpaper !== false;
+  if (nextDaily !== dailyEnabled || !document.documentElement.dataset.dailyWallpaper) {
+    dailyEnabled = nextDaily;
+    loadDailyWallpaper();
+  }
 }
+
+let themeBackdrop = null;
 
 function applyTheme(theme) {
   if (!theme) return;
   const root = document.documentElement;
   ArtemisThemes.applyColor(root, theme);
-  const background = theme.unavailable ? null : ArtemisThemes.newTabBackground(theme);
-  if (background) {
-    root.style.setProperty('--theme-background', background.css);
-    root.dataset.themeBackground = background.dark ? 'dark' : 'light';
+  themeBackdrop = theme.unavailable ? null : ArtemisThemes.newTabBackground(theme);
+  paintBackdrop();
+  document.querySelector('#customize-theme').hidden = Boolean(theme.unavailable);
+}
+
+function paintBackdrop() {
+  const root = document.documentElement;
+  if (root.dataset.dailyWallpaper === 'on') {
+    root.style.removeProperty('--theme-background');
+    delete root.dataset.themeBackground;
+    return;
+  }
+  if (themeBackdrop) {
+    root.style.setProperty('--theme-background', themeBackdrop.css);
+    root.dataset.themeBackground = themeBackdrop.dark ? 'dark' : 'light';
   } else {
     root.style.removeProperty('--theme-background');
     delete root.dataset.themeBackground;
   }
-  document.querySelector('#customize-theme').hidden = Boolean(theme.unavailable);
+}
+
+function makeShortcut(entry) {
+  const shortcut = document.createElement('button');
+  shortcut.type = 'button';
+  shortcut.className = 'shortcut';
+  shortcut.title = entry.url;
+  const mark = document.createElement('span');
+  mark.className = 'shortcut-mark';
+  mark.textContent = siteInitial(entry.name || entry.title || entry.host);
+  const name = document.createElement('span');
+  name.className = 'shortcut-name';
+  name.textContent = entry.name || entry.title || entry.host;
+  shortcut.append(mark, name);
+  shortcut.addEventListener('click', () => window.artemisNewTab?.navigate(entry.url));
+  return shortcut;
 }
 
 function makeDial(entry, { frequent = false } = {}) {
@@ -106,7 +148,7 @@ function renderStartPage(data) {
   const canAdd = typeof data.canAddSpeedDial === 'boolean'
     ? data.canAddSpeedDial
     : dials.length < maximum;
-  speedDials.replaceChildren(...dials.map((entry) => makeDial(entry)));
+  shortcutRow.replaceChildren(...dials.map((entry) => makeShortcut(entry)), addSpeedDial);
   addSpeedDial.disabled = !canAdd;
   addSpeedDial.setAttribute('aria-disabled', String(!canAdd));
   addSpeedDial.title = canAdd ? 'Add speed dial' : `Maximum of ${maximum} speed dials`;
@@ -127,9 +169,91 @@ async function loadStartPage() {
   if (data) renderStartPage(data);
 }
 
+const suggestPanel = document.querySelector('#new-tab-suggestions');
+let suggestItems = [];
+let suggestIndex = -1;
+let suggestToken = 0;
+let suggestTimer;
+
+function hideSuggestions() {
+  suggestToken += 1;
+  suggestItems = [];
+  suggestIndex = -1;
+  suggestPanel.hidden = true;
+  suggestPanel.replaceChildren();
+}
+
+function paintSuggestions() {
+  suggestPanel.replaceChildren(...suggestItems.map((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `suggest-item${index === suggestIndex ? ' active' : ''}`;
+    button.setAttribute('role', 'option');
+    const mark = document.createElement('span');
+    mark.textContent = item.kind === 'history' ? '◷' : '⌕';
+    const copy = document.createElement('span');
+    const title = document.createElement('span');
+    title.className = 'suggest-title';
+    title.textContent = item.title || item.url;
+    copy.append(title);
+    if (item.detail) {
+      const detail = document.createElement('span');
+      detail.className = 'suggest-detail';
+      detail.textContent = item.detail;
+      copy.append(detail);
+    }
+    button.append(mark, copy);
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      const value = item.kind === 'history' ? item.url : item.title;
+      hideSuggestions();
+      if (value) window.artemisNewTab?.navigate(value);
+    });
+    return button;
+  }));
+  suggestPanel.hidden = suggestItems.length === 0;
+}
+
+function scheduleSuggestions() {
+  clearTimeout(suggestTimer);
+  const query = address.value.trim();
+  if (!query || document.activeElement !== address) {
+    hideSuggestions();
+    return;
+  }
+  suggestTimer = setTimeout(async () => {
+    const token = ++suggestToken;
+    const result = await window.artemisNewTab?.suggest(query);
+    if (token !== suggestToken || document.activeElement !== address || address.value.trim() !== query) return;
+    suggestItems = Array.isArray(result?.items) ? result.items : [];
+    suggestIndex = -1;
+    paintSuggestions();
+  }, 160);
+}
+
+address.addEventListener('input', scheduleSuggestions);
+address.addEventListener('keydown', (event) => {
+  if (suggestPanel.hidden) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    suggestIndex = Math.min(suggestItems.length - 1, suggestIndex + 1);
+    paintSuggestions();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    suggestIndex = Math.max(-1, suggestIndex - 1);
+    paintSuggestions();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    hideSuggestions();
+  }
+});
+address.addEventListener('blur', () => setTimeout(hideSuggestions, 120));
+
 addressForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  const input = address.value.trim();
+  const picked = suggestIndex >= 0 ? suggestItems[suggestIndex] : null;
+  const input = picked ? (picked.kind === 'history' ? picked.url : picked.title) : address.value.trim();
+  hideSuggestions();
   if (input) window.artemisNewTab?.navigate(input);
 });
 
@@ -146,15 +270,98 @@ addSpeedDial.addEventListener('click', async () => {
   }
 });
 
+function setHomePane(pane) {
+  const next = pane === 'sites' ? 'sites' : 'today';
+  document.documentElement.dataset.homePane = next;
+  try { localStorage.setItem('artemis-home-pane', next); } catch { /* private storage can be unavailable */ }
+  for (const button of document.querySelectorAll('.home-switch button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.homePane === next));
+  }
+}
+
+function renderDaily(picture) {
+  const root = document.documentElement;
+  const title = document.querySelector('#day-title');
+  const copy = document.querySelector('#day-copy');
+  const kicker = document.querySelector('#day-kicker');
+  if (!picture?.enabled || !picture.image) {
+    delete root.dataset.dailyWallpaper;
+    root.style.removeProperty('--wallpaper-image');
+    photoPage = '';
+    photoSource.hidden = true;
+    kicker.textContent = 'Today';
+    title.textContent = picture?.enabled ? 'Photo unavailable' : 'Clear glass';
+    copy.textContent = picture?.enabled
+      ? 'Wikimedia Commons could not be reached. Yesterday’s photo will return when it can.'
+      : 'Turn on the daily photo in Home and startup for a new freely licensed picture each morning.';
+    paintBackdrop();
+    return;
+  }
+  root.style.setProperty('--wallpaper-image', `url("${picture.image}")`);
+  root.dataset.dailyWallpaper = 'on';
+  paintBackdrop();
+  photoPage = picture.page || '';
+  photoSource.hidden = false;
+  photoSource.textContent = picture.credit ? `Photo by ${picture.credit}` : 'Wikimedia Commons';
+  kicker.textContent = 'Picture of the day';
+  title.textContent = picture.title || 'Wikimedia Commons';
+  copy.textContent = [picture.credit, picture.license].filter(Boolean).join(' · ');
+}
+
+async function loadDailyWallpaper() {
+  if (!dailyEnabled) {
+    renderDaily({ enabled: false });
+    return;
+  }
+  try {
+    renderDaily(await window.artemisNewTab?.getDailyWallpaper());
+  } catch {
+    renderDaily({ enabled: true, image: null });
+  }
+}
+
+function renderShield(shield) {
+  const count = Math.max(0, Number(shield?.blocked) || 0);
+  document.querySelector('#shield-count').textContent = count.toLocaleString();
+  document.querySelector('#shield-level').textContent = shield?.title || 'Strong';
+  const width = count === 0 ? 6 : Math.min(100, 18 + Math.log10(count + 1) * 32);
+  document.querySelector('#shield-fill').style.width = `${width}%`;
+}
+
+async function loadShield() {
+  try {
+    const shield = await window.artemisNewTab?.getShield();
+    if (shield) renderShield(shield);
+  } catch {
+    // The lock screen can refuse the request; the card stays at zero.
+  }
+}
+
+document.querySelector('.home-switch').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-home-pane]');
+  if (button) setHomePane(button.dataset.homePane);
+});
+
+photoSource.addEventListener('click', () => {
+  if (photoPage) window.artemisNewTab?.navigate(photoPage);
+});
+
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) applyAppearance();
+  if (document.hidden) return;
+  applyAppearance();
+  loadShield();
 });
 
 document.querySelector('#customize-theme').addEventListener('click', () => window.artemisNewTab?.customize());
 
+let storedPane = 'today';
+try { storedPane = localStorage.getItem('artemis-home-pane') || 'today'; } catch { /* keep Today */ }
+setHomePane(storedPane);
 updateClock();
+window.artemisNewTab?.onShield?.(renderShield);
 window.artemisNewTab?.onAppearanceChanged(applyAppearance);
 window.artemisNewTab?.onThemeChanged(applyTheme);
 window.artemisNewTab?.getTheme().then(applyTheme);
 applyAppearance();
 loadStartPage();
+loadShield();

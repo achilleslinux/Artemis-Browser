@@ -157,6 +157,8 @@ final class BrowserTab: Identifiable {
     var videoCandidateAt = Date.distantPast
     var videoMenuPresented = false
     var videoHoldPresented = false
+    var pinned = false
+    var spaceID = "personal"
     var beginVideoDownload: ((VideoOffer) -> Void)?
     var onVideoHold: ((VideoOffer) -> Void)?
     private let videoBridge = VideoGestureBridge()
@@ -175,6 +177,7 @@ final class BrowserTab: Identifiable {
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.underPageBackgroundColor = .clear
         videoBridge.owner = self
     }
 
@@ -232,12 +235,30 @@ final class BrowserModel {
     var videoPrompt: VideoOffer?
     var videoPromptTabID: UUID?
     var downloadNotice: String?
+    var spaces: [StudioSpace] = [StudioSpace(id: "personal", name: "Personal", color: "blue")]
+    var activeSpaceID = "personal"
+    var splitID: UUID?
+    var focusedID: UUID?
     private var downloadNoticeTick = 0
 
     var active: BrowserTab? { tabs.first { $0.id == activeID } }
+    var chrome: BrowserTab? {
+        if let focusedID, let tab = tabs.first(where: { $0.id == focusedID }) {
+            if splitTab == nil || tab.id == activeID || tab.id == splitID { return tab }
+        }
+        return active
+    }
+    var splitTab: BrowserTab? {
+        guard let splitID else { return nil }
+        return tabs.first { $0.id == splitID && $0.spaceID == activeSpaceID && $0.id != activeID }
+    }
+    var visibleTabs: [BrowserTab] {
+        let mine = tabs.filter { $0.spaceID == activeSpaceID }
+        return mine.filter(\.pinned) + mine.filter { !$0.pinned }
+    }
 
     var isCurrentBookmarked: Bool {
-        guard let url = active?.url?.absoluteString else { return false }
+        guard let url = chrome?.url?.absoluteString else { return false }
         return store.active.bookmarks.contains { $0.url == url }
     }
 
@@ -250,19 +271,16 @@ final class BrowserModel {
     init(store: SettingsStore) {
         self.store = store
         DownloadCenter.shared.attach(store)
+        loadStudio()
         if store.document.settings.startupMode == "restore" {
-            for url in store.active.savedTabs {
-                let tab = makeTab(isPrivate: false)
-                tabs.append(tab)
-                if let target = URL(string: url) {
-                    tab.url = target
-                    tab.title = target.host ?? "Loading"
-                    tab.webView.load(URLRequest(url: target))
-                }
-            }
+            restoreSavedTabs(store.active.savedTabs)
         }
         if tabs.isEmpty { addTab(isPrivate: false) }
-        else if let first = tabs.first { select(first) }
+        else if visibleTabs.isEmpty, let first = tabs.first {
+            activeSpaceID = first.spaceID
+            saveStudio()
+            select(first)
+        } else if let first = visibleTabs.first { select(first) }
         DownloadCenter.shared.onNotice = { [weak self] text in
             self?.showDownloadNotice(text)
         }
@@ -271,7 +289,9 @@ final class BrowserModel {
 
     func makeTab(isPrivate: Bool) -> BrowserTab {
         let tab = BrowserTab(isPrivate: isPrivate, dataStore: store.dataStore(isPrivate: isPrivate))
+        tab.spaceID = activeSpaceID
         BlockerEngine.shared.install(on: tab.webView)
+        tab.webView.overrideUserInterfaceStyle = store.document.settings.forceDarkPages ? .dark : .unspecified
         return tab
     }
 
@@ -293,9 +313,30 @@ final class BrowserModel {
 
     func select(_ tab: BrowserTab) {
         store.touch()
+        if splitTab != nil && (tab.id == activeID || tab.id == splitID) {
+            focusPane(tab)
+            return
+        }
+        if splitID != nil { splitID = nil }
         activeID = tab.id
+        focusedID = tab.id
         if !isEditingAddress { addressDraft = tab.url?.absoluteString ?? "" }
         applyNowPlayingPolicy()
+    }
+
+    func focusPane(_ tab: BrowserTab) {
+        guard tab.id == activeID || tab.id == splitID else { return }
+        focusedID = tab.id
+        if !isEditingAddress { addressDraft = tab.url?.absoluteString ?? "" }
+    }
+
+    func applyForceDark(reload: Bool) {
+        let enabled = store.document.settings.forceDarkPages
+        for tab in tabs {
+            tab.webView.overrideUserInterfaceStyle = enabled ? .dark : .unspecified
+            tab.webView.underPageBackgroundColor = enabled ? .black : .clear
+            if reload, tab.url != nil { tab.webView.reload() }
+        }
     }
 
     func applyNowPlayingPolicy() {
@@ -317,29 +358,96 @@ final class BrowserModel {
 
     func close(_ tab: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        if splitID == tab.id || activeID == tab.id { splitID = nil }
+        if focusedID == tab.id { focusedID = nil }
+        let space = tab.spaceID
+        let wasActive = activeID == tab.id
         tabs.remove(at: index)
         tabPendingClose = nil
         if tabs.isEmpty {
             addTab(isPrivate: false)
             return
         }
-        if activeID == tab.id { select(tabs[min(index, tabs.count - 1)]) }
+        if wasActive {
+            if let next = tabs.first(where: { $0.spaceID == space }) { select(next) }
+            else { addTab(isPrivate: false) }
+        }
         persistOpenTabs()
     }
 
-    func go(to input: String) {
-        guard let tab = active, let url = url(for: input) else { return }
+    func load(_ input: String, in tab: BrowserTab) {
+        guard let url = url(for: input) else { return }
         store.touch()
         tab.url = url
         tab.title = url.host ?? "Loading"
+        focusPane(tab)
         addressDraft = url.absoluteString
         isEditingAddress = false
         tab.webView.load(URLRequest(url: url))
         persistOpenTabs()
     }
 
+    func go(to input: String) {
+        guard let tab = chrome else { return }
+        load(input, in: tab)
+    }
+
+    func omniboxSuggestions(for raw: String) async -> [OmniboxSuggestion] {
+        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, active?.isPrivate != true, chrome?.isPrivate != true else { return [] }
+        let history = Self.historySuggestions(query, entries: store.active.history)
+        if !history.isEmpty { return history }
+        return await GoogleSuggest.fetch(query)
+    }
+
+    func acceptSuggestion(_ item: OmniboxSuggestion, fromStartPage: Bool) {
+        if item.kind == "history" {
+            if fromStartPage { open(item.url, newTab: false) } else { go(to: item.url) }
+        } else if fromStartPage {
+            openFromStartPage(item.title)
+        } else {
+            go(to: item.title)
+        }
+    }
+
+    private static func historySuggestions(_ query: String, entries: [HistoryEntry]) -> [OmniboxSuggestion] {
+        let needle = query.lowercased()
+        var hits: [String: (item: OmniboxSuggestion, score: Double, visited: Date)] = [:]
+        for (index, entry) in entries.enumerated() {
+            guard let rawHost = URL(string: entry.url)?.host?.lowercased() else { continue }
+            let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+            let title = entry.title.lowercased()
+            let url = entry.url.lowercased()
+            guard title.contains(needle) || host.contains(needle) || url.contains(needle) else { continue }
+            let rank: Double = host.hasPrefix(needle) ? 80 : title.hasPrefix(needle) ? 60 : host.contains(needle) ? 40 : title.contains(needle) ? 30 : 12
+            let recency = max(0, 24 - Double(index) / 25)
+            if var existing = hits[entry.url] {
+                existing.score += 4
+                if entry.visitedAt > existing.visited {
+                    existing.visited = entry.visitedAt
+                    existing.item = OmniboxSuggestion(kind: "history", title: entry.title, url: entry.url, detail: host)
+                }
+                hits[entry.url] = existing
+            } else if hits.count < 40 {
+                hits[entry.url] = (OmniboxSuggestion(kind: "history", title: entry.title, url: entry.url, detail: host), rank + recency, entry.visitedAt)
+            }
+        }
+        return hits.values
+            .sorted { $0.score == $1.score ? $0.visited > $1.visited : $0.score > $1.score }
+            .prefix(6)
+            .map(\.item)
+    }
+
+    func openFromStartPage(_ input: String) {
+        if let partner = splitTab {
+            load(input, in: partner)
+            return
+        }
+        go(to: input)
+    }
+
     func goHome() {
-        guard let tab = active else { return }
+        guard let tab = chrome else { return }
         store.touch()
         tab.webView.stopLoading()
         tab.url = nil
@@ -358,16 +466,24 @@ final class BrowserModel {
     }
 
     func open(_ urlString: String, newTab: Bool) {
-        if newTab { addTab(isPrivate: active?.isPrivate ?? false) }
+        if newTab {
+            addTab(isPrivate: chrome?.isPrivate ?? false)
+            go(to: urlString)
+            return
+        }
+        if let partner = splitTab, active?.url == nil {
+            load(urlString, in: partner)
+            return
+        }
         go(to: urlString)
     }
 
     func toggleBookmark() {
-        guard let url = active?.url else { return }
+        guard let url = chrome?.url else { return }
         if let existing = store.active.bookmarks.first(where: { $0.url == url.absoluteString }) {
             store.removeBookmark(existing.id)
         } else {
-            store.addBookmark(title: active?.title ?? url.host ?? url.absoluteString, url: url.absoluteString)
+            store.addBookmark(title: chrome?.title ?? url.host ?? url.absoluteString, url: url.absoluteString)
         }
     }
 
@@ -417,7 +533,7 @@ final class BrowserModel {
     }
 
     func noteNavigation() {
-        guard let tab = active, !isEditingAddress else { return }
+        guard let tab = chrome, !isEditingAddress else { return }
         addressDraft = tab.url?.absoluteString ?? ""
     }
 
@@ -450,18 +566,17 @@ final class BrowserModel {
         persistOpenTabs()
         store.mutate { $0.activeProfileID = id }
         tabs.removeAll()
+        splitID = nil
+        loadStudio()
         if store.document.settings.startupMode == "restore" {
-            for url in store.active.savedTabs {
-                let tab = makeTab(isPrivate: false)
-                tabs.append(tab)
-                if let target = URL(string: url) {
-                    tab.url = target
-                    tab.webView.load(URLRequest(url: target))
-                }
-            }
+            restoreSavedTabs(store.active.savedTabs)
         }
         if tabs.isEmpty { addTab(isPrivate: false) }
-        else if let first = tabs.first { select(first) }
+        else if visibleTabs.isEmpty, let first = tabs.first {
+            activeSpaceID = first.spaceID
+            saveStudio()
+            select(first)
+        } else if let first = visibleTabs.first { select(first) }
     }
 
     func addProfile(name: String, color: String) {
@@ -535,13 +650,15 @@ final class BrowserModel {
     }
 
     private func rebuildKeepingPages() {
-        let pages = tabs.map { ($0.isPrivate, $0.url, $0.title, $0.id == activeID) }
+        let pages = tabs.map { ($0.isPrivate, $0.url, $0.title, $0.id == activeID, $0.spaceID, $0.pinned) }
         tabs.removeAll()
         var selected: BrowserTab?
-        for (isPrivate, url, title, wasActive) in pages {
+        for (isPrivate, url, title, wasActive, spaceID, pinned) in pages {
             let tab = makeTab(isPrivate: isPrivate)
             tab.title = title
             tab.url = url
+            tab.spaceID = spaceID
+            tab.pinned = pinned
             tabs.append(tab)
             if let url { tab.webView.load(URLRequest(url: url)) }
             if wasActive { selected = tab }
@@ -553,9 +670,197 @@ final class BrowserModel {
     private func persistOpenTabs() {
         let normal = tabs.filter { !$0.isPrivate }
         guard !normal.isEmpty else { return }
-        let urls = normal.compactMap { $0.url?.absoluteString }
+        let urls = normal.compactMap { tab -> String? in
+            guard let url = tab.url?.absoluteString, url.hasPrefix("http") else { return nil }
+            if tab.pinned || tab.spaceID != "personal" {
+                return "artemis1\t\(tab.spaceID)\t\(tab.pinned ? "1" : "0")\t\(url)"
+            }
+            return url
+        }
         store.updateActive { $0.savedTabs = urls }
     }
+
+    func restoreSavedTabs(_ saved: [String]) {
+        for raw in saved {
+            let parsed = Self.savedTab(raw)
+            guard let target = URL(string: parsed.url), target.scheme == "http" || target.scheme == "https" else { continue }
+            let tab = makeTab(isPrivate: false)
+            tab.spaceID = spaces.contains { $0.id == parsed.space } ? parsed.space : activeSpaceID
+            tab.pinned = parsed.pinned
+            tab.url = target
+            tab.title = target.host ?? "Loading"
+            tabs.append(tab)
+            tab.webView.load(URLRequest(url: target))
+        }
+    }
+
+    static func savedTab(_ raw: String) -> (space: String, pinned: Bool, url: String) {
+        guard raw.hasPrefix("artemis1\t") else { return ("personal", false, raw) }
+        let parts = raw.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4 else { return ("personal", false, raw) }
+        return (parts[1], parts[2] == "1", parts[3])
+    }
+
+    func selectSpace(_ id: String) {
+        guard spaces.contains(where: { $0.id == id }) else { return }
+        activeSpaceID = id
+        splitID = nil
+        saveStudio()
+        if let tab = tabs.first(where: { $0.spaceID == id }) { select(tab) }
+        else { addTab(isPrivate: false) }
+    }
+
+    func addSpace(name: String) {
+        guard spaces.count < 6 else { return }
+        let used = Set(spaces.map(\.color))
+        let palette = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "graphite"]
+        let color = palette.first { !used.contains($0) } ?? "blue"
+        let id = "space-" + String(UUID().uuidString.prefix(8)).lowercased()
+        spaces.append(StudioSpace(id: id, name: Self.cleanTitle(name, fallback: "Space"), color: color))
+        selectSpace(id)
+    }
+
+    func renameSpace(_ id: String, name: String) {
+        guard let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        spaces[index].name = Self.cleanTitle(name, fallback: spaces[index].name)
+        saveStudio()
+    }
+
+    func removeSpace(_ id: String) {
+        guard spaces.count > 1, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        spaces.remove(at: index)
+        let next = spaces.contains { $0.id == activeSpaceID } ? activeSpaceID : spaces[0].id
+        for tab in tabs where tab.spaceID == id { tab.spaceID = next }
+        selectSpace(next)
+    }
+
+    func togglePin(_ tab: BrowserTab?) {
+        guard let tab else { return }
+        tab.pinned = !tab.pinned
+        persistOpenTabs()
+    }
+
+    func toggleSplit() {
+        guard let active else { return }
+        if splitID != nil { splitID = nil; return }
+        if let partner = visibleTabs.first(where: { $0.id != active.id }) {
+            splitID = partner.id
+            return
+        }
+        let tab = makeTab(isPrivate: active.isPrivate)
+        tabs.append(tab)
+        splitID = tab.id
+        persistOpenTabs()
+    }
+
+    func focusSplit(_ tab: BrowserTab) {
+        focusPane(tab)
+    }
+
+    func loadStudio() {
+        let slice = StudioDisk.slice(for: store.document.activeProfileID.uuidString)
+        spaces = slice.spaces
+        activeSpaceID = slice.activeID
+    }
+
+    func saveStudio() {
+        StudioDisk.save(StudioSlice(spaces: spaces, activeID: activeSpaceID), profile: store.document.activeProfileID.uuidString)
+    }
+
+    static func cleanTitle(_ value: String, fallback: String, limit: Int = 32) -> String {
+        let cleaned = value.unicodeScalars.filter { $0.value >= 32 }.map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = String(cleaned.prefix(limit))
+        return clipped.isEmpty ? fallback : clipped
+    }
+}
+
+struct OmniboxSuggestion: Identifiable, Equatable {
+    var kind: String
+    var title: String
+    var url: String
+    var detail: String
+    var id: String { kind + "\n" + title + "\n" + url }
+}
+
+enum GoogleSuggest {
+    static func fetch(_ query: String) async -> [OmniboxSuggestion] {
+        let text = String(query.prefix(200)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count >= 2,
+              var parts = URLComponents(string: "https://suggestqueries.google.com/complete/search") else { return [] }
+        parts.queryItems = [URLQueryItem(name: "client", value: "firefox"), URLQueryItem(name: "q", value: text)]
+        guard let url = parts.url else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 2.5)
+        request.setValue("ArtemisBrowser/0.9.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let session = URLSession(configuration: .ephemeral)
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let payload = try JSONSerialization.jsonObject(with: data) as? [Any],
+                  payload.count > 1, let list = payload[1] as? [String] else { return [] }
+            return list.prefix(6).map { item in
+                let title = String(item.prefix(200))
+                return OmniboxSuggestion(kind: "search", title: title, url: "", detail: "Google")
+            }
+        } catch {
+            return []
+        }
+    }
+}
+
+struct StudioSpace: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var color: String
+}
+
+struct StudioSlice: Codable, Equatable {
+    var spaces: [StudioSpace]
+    var activeID: String
+
+    static var fresh: StudioSlice {
+        StudioSlice(
+            spaces: [StudioSpace(id: "personal", name: "Personal", color: "blue")],
+            activeID: "personal"
+        )
+    }
+}
+
+enum StudioDisk {
+    private static var fileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Artemis", isDirectory: true)
+            .appendingPathComponent("studio.json")
+    }
+
+    static func slice(for profile: String) -> StudioSlice {
+        guard let data = try? Data(contentsOf: fileURL),
+              let file = try? JSONDecoder().decode(StudioFile.self, from: data),
+              let slice = file.profiles[profile] else { return .fresh }
+        return normalised(slice)
+    }
+
+    static func save(_ slice: StudioSlice, profile: String) {
+        var file = (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder().decode(StudioFile.self, from: $0) } ?? StudioFile()
+        file.profiles[profile] = normalised(slice)
+        let directory = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(file) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    private static func normalised(_ slice: StudioSlice) -> StudioSlice {
+        var spaces = slice.spaces.filter { !$0.id.isEmpty && !$0.name.isEmpty }
+        if spaces.isEmpty { spaces = StudioSlice.fresh.spaces }
+        if spaces.count > 6 { spaces = Array(spaces.prefix(6)) }
+        let active = spaces.contains { $0.id == slice.activeID } ? slice.activeID : spaces[0].id
+        return StudioSlice(spaces: spaces, activeID: active)
+    }
+}
+
+private struct StudioFile: Codable {
+    var profiles: [String: StudioSlice] = [:]
 }
 
 @MainActor

@@ -3,8 +3,37 @@ import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
+enum PageDark {
+    static func apply(to webView: WKWebView, enabled: Bool) {
+        webView.overrideUserInterfaceStyle = enabled ? .dark : .unspecified
+        webView.underPageBackgroundColor = enabled ? .black : .clear
+        let flag = enabled ? "true" : "false"
+        let script = """
+        (() => {
+          window.__artemisForceDark = \(flag);
+          const id = 'artemis-force-dark';
+          document.getElementById(id)?.remove();
+          document.documentElement.classList.remove('artemis-force-dark');
+          if (!window.__artemisForceDark) return;
+          const style = document.createElement('style');
+          style.id = id;
+          style.textContent = 'html{color-scheme:dark!important} html.artemis-force-dark{filter:invert(1) hue-rotate(180deg)!important;background:#111!important} html.artemis-force-dark img,html.artemis-force-dark video,html.artemis-force-dark picture,html.artemis-force-dark canvas{filter:invert(1) hue-rotate(180deg)!important}';
+          document.documentElement.appendChild(style);
+          const probe = document.body || document.documentElement;
+          const color = getComputedStyle(probe).backgroundColor || '';
+          const parts = color.match(/[\\d.]+/g);
+          if (!parts || parts.length < 3) return;
+          const light = (0.2126 * Number(parts[0]) + 0.7152 * Number(parts[1]) + 0.0722 * Number(parts[2])) > 150;
+          document.documentElement.classList.toggle('artemis-force-dark', light);
+        })();
+        """
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+}
+
 struct TabWebView: UIViewRepresentable {
     var tab: BrowserTab
+    var forceDark: Bool
     var onOpen: (URL) -> Void
     var onNavigate: () -> Void
     var onVisit: (URL, String) -> Void
@@ -15,7 +44,7 @@ struct TabWebView: UIViewRepresentable {
     var onNotice: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(tab: tab, onOpen: onOpen, onNavigate: onNavigate, onVisit: onVisit, onDownload: onDownload, onVideoHold: onVideoHold, onSaveVideo: onSaveVideo, onStartDownload: onStartDownload, onNotice: onNotice)
+        Coordinator(tab: tab, forceDark: forceDark, onOpen: onOpen, onNavigate: onNavigate, onVisit: onVisit, onDownload: onDownload, onVideoHold: onVideoHold, onSaveVideo: onSaveVideo, onStartDownload: onStartDownload, onNotice: onNotice)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -36,7 +65,13 @@ struct TabWebView: UIViewRepresentable {
         context.coordinator.onSaveVideo = onSaveVideo
         context.coordinator.onStartDownload = onStartDownload
         context.coordinator.onNotice = onNotice
+        context.coordinator.forceDark = forceDark
         context.coordinator.bindVideoDownloads()
+        let style: UIUserInterfaceStyle = forceDark ? .dark : .unspecified
+        if webView.overrideUserInterfaceStyle != style {
+            webView.overrideUserInterfaceStyle = style
+            webView.underPageBackgroundColor = forceDark ? .black : .clear
+        }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
@@ -53,11 +88,13 @@ struct TabWebView: UIViewRepresentable {
         var onSaveVideo: (VideoOffer) -> Void
         var onStartDownload: (URL, String) -> Void
         var onNotice: (String) -> Void
+        var forceDark: Bool
         private var observing = false
         private var destinations: [ObjectIdentifier: URL] = [:]
 
-        init(tab: BrowserTab, onOpen: @escaping (URL) -> Void, onNavigate: @escaping () -> Void, onVisit: @escaping (URL, String) -> Void, onDownload: @escaping (String, String) -> Void, onVideoHold: @escaping (VideoOffer) -> Void, onSaveVideo: @escaping (VideoOffer) -> Void, onStartDownload: @escaping (URL, String) -> Void, onNotice: @escaping (String) -> Void) {
+        init(tab: BrowserTab, forceDark: Bool, onOpen: @escaping (URL) -> Void, onNavigate: @escaping () -> Void, onVisit: @escaping (URL, String) -> Void, onDownload: @escaping (String, String) -> Void, onVideoHold: @escaping (VideoOffer) -> Void, onSaveVideo: @escaping (VideoOffer) -> Void, onStartDownload: @escaping (URL, String) -> Void, onNotice: @escaping (String) -> Void) {
             self.tab = tab
+            self.forceDark = forceDark
             self.onOpen = onOpen
             self.onNavigate = onNavigate
             self.onVisit = onVisit
@@ -101,6 +138,7 @@ struct TabWebView: UIViewRepresentable {
             onNavigate()
             if let url = webView.url, url.scheme == "http" || url.scheme == "https" {
                 onVisit(url, webView.title ?? "")
+                PageDark.apply(to: webView, enabled: forceDark)
             }
         }
 

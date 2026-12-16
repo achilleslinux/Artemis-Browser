@@ -76,6 +76,7 @@ struct BrowserSettings: Codable, Equatable {
     var colorScheme = "system"
     var tabLayout = "automatic"
     var addressBar = "top"
+    var loadStyle = "buffer"
     var glassOpacity = 14.0
     var showHomeButton = true
     var reduceMotion = false
@@ -95,11 +96,13 @@ struct BrowserSettings: Codable, Equatable {
     var pausedUntil: Date?
     var fastDownload = true
     var hideNowPlaying = false
+    var forceDarkPages = false
+    var activityDashboard = true
 
     enum CodingKeys: String, CodingKey {
-        case colorScheme, tabLayout, addressBar, glassOpacity, showHomeButton, reduceMotion, startupMode, warnBeforeQuit
+        case colorScheme, tabLayout, addressBar, loadStyle, glassOpacity, showHomeButton, reduceMotion, startupMode, warnBeforeQuit
         case showClock, clock24Hour, showSpeedDials, showRecentSites, searchEngine, showBookmarksBar, openBookmarksInNewTab
-        case cookiePolicy, clearOnQuit, autoCheckUpdates, pauseDays, pausedUntil, fastDownload, hideNowPlaying
+        case cookiePolicy, clearOnQuit, autoCheckUpdates, pauseDays, pausedUntil, fastDownload, hideNowPlaying, forceDarkPages, activityDashboard
     }
 
     init() {}
@@ -109,6 +112,8 @@ struct BrowserSettings: Codable, Equatable {
         colorScheme = try container.decodeIfPresent(String.self, forKey: .colorScheme) ?? "system"
         tabLayout = try container.decodeIfPresent(String.self, forKey: .tabLayout) ?? "automatic"
         addressBar = try container.decodeIfPresent(String.self, forKey: .addressBar) ?? "top"
+        let storedLoad = try container.decodeIfPresent(String.self, forKey: .loadStyle) ?? "buffer"
+        loadStyle = ["buffer", "pill", "address", "tab"].contains(storedLoad) ? storedLoad : "buffer"
         glassOpacity = try container.decodeIfPresent(Double.self, forKey: .glassOpacity) ?? 14
         showHomeButton = try container.decodeIfPresent(Bool.self, forKey: .showHomeButton) ?? true
         reduceMotion = try container.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? false
@@ -128,6 +133,8 @@ struct BrowserSettings: Codable, Equatable {
         pausedUntil = try container.decodeIfPresent(Date.self, forKey: .pausedUntil)
         fastDownload = try container.decodeIfPresent(Bool.self, forKey: .fastDownload) ?? true
         hideNowPlaying = try container.decodeIfPresent(Bool.self, forKey: .hideNowPlaying) ?? false
+        forceDarkPages = try container.decodeIfPresent(Bool.self, forKey: .forceDarkPages) ?? false
+        activityDashboard = try container.decodeIfPresent(Bool.self, forKey: .activityDashboard) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -135,6 +142,7 @@ struct BrowserSettings: Codable, Equatable {
         try container.encode(colorScheme, forKey: .colorScheme)
         try container.encode(tabLayout, forKey: .tabLayout)
         try container.encode(addressBar, forKey: .addressBar)
+        try container.encode(loadStyle, forKey: .loadStyle)
         try container.encode(glassOpacity, forKey: .glassOpacity)
         try container.encode(showHomeButton, forKey: .showHomeButton)
         try container.encode(reduceMotion, forKey: .reduceMotion)
@@ -154,6 +162,8 @@ struct BrowserSettings: Codable, Equatable {
         try container.encodeIfPresent(pausedUntil, forKey: .pausedUntil)
         try container.encode(fastDownload, forKey: .fastDownload)
         try container.encode(hideNowPlaying, forKey: .hideNowPlaying)
+        try container.encode(forceDarkPages, forKey: .forceDarkPages)
+        try container.encode(activityDashboard, forKey: .activityDashboard)
     }
 }
 
@@ -169,6 +179,57 @@ struct HistoryEntry: Codable, Identifiable, Equatable {
     var title: String
     var url: String
     var visitedAt = Date()
+}
+
+struct ActivitySite: Identifiable, Equatable {
+    var site: String
+    var visits: Int
+    var share: Double
+    var id: String { site }
+}
+
+struct ActivityReport: Equatable {
+    var total = 0
+    var sites: [ActivitySite] = []
+}
+
+enum ActivityRange: String, CaseIterable, Identifiable {
+    case day, month, half, year, life
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .day: "Daily"
+        case .month: "Monthly"
+        case .half: "Half yearly"
+        case .year: "Yearly"
+        case .life: "Lifetime"
+        }
+    }
+
+    func starts(at now: Date = Date()) -> Date? {
+        let calendar = Calendar.current
+        switch self {
+        case .day: return calendar.startOfDay(for: now)
+        case .month: return calendar.date(from: calendar.dateComponents([.year, .month], from: now))
+        case .half: return calendar.date(byAdding: .month, value: -6, to: calendar.startOfDay(for: now))
+        case .year: return calendar.date(from: calendar.dateComponents([.year], from: now))
+        case .life: return nil
+        }
+    }
+}
+
+enum WebsiteName {
+    static func of(_ urlString: String) -> String {
+        guard var host = URL(string: urlString)?.host?.lowercased() else { return "" }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        let parts = host.split(separator: ".").map(String.init)
+        let shared: Set<String> = ["ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"]
+        if parts.count >= 3, parts[parts.count - 1].count == 2, shared.contains(parts[parts.count - 2]) {
+            return parts.suffix(3).joined(separator: ".")
+        }
+        if parts.count >= 2 { return parts.suffix(2).joined(separator: ".") }
+        return host
+    }
 }
 
 struct DownloadEntry: Codable, Identifiable, Equatable {
@@ -471,14 +532,34 @@ final class SettingsStore {
     func recordVisit(title: String, url: URL) {
         guard url.scheme == "http" || url.scheme == "https" else { return }
         updateActive { profile in
-            profile.history.removeAll { $0.url == url.absoluteString }
+            if let latest = profile.history.first, latest.url == url.absoluteString, Date().timeIntervalSince(latest.visitedAt) < 5 {
+                return
+            }
             profile.history.insert(HistoryEntry(title: title.isEmpty ? (url.host ?? url.absoluteString) : title, url: url.absoluteString), at: 0)
-            if profile.history.count > 500 { profile.history.removeLast(profile.history.count - 500) }
+            if profile.history.count > 5000 { profile.history.removeLast(profile.history.count - 5000) }
         }
     }
 
     func clearHistory() {
         updateActive { $0.history.removeAll() }
+    }
+
+    func activityReport(_ range: ActivityRange) -> ActivityReport {
+        let start = range.starts()
+        var counts: [String: Int] = [:]
+        var total = 0
+        for entry in active.history {
+            if let start, entry.visitedAt < start { continue }
+            let site = WebsiteName.of(entry.url)
+            guard !site.isEmpty else { continue }
+            counts[site, default: 0] += 1
+            total += 1
+        }
+        let ranked = counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(12)
+        let maxVisits = ranked.first?.value ?? 1
+        return ActivityReport(total: total, sites: ranked.map {
+            ActivitySite(site: $0.key, visits: $0.value, share: Double($0.value) / Double(maxVisits))
+        })
     }
 
     func recordDownload(title: String, path: String) {
@@ -809,6 +890,7 @@ final class SettingsStore {
         take("artemis.colorScheme", ["light", "dark", "system"], \.colorScheme)
         take("artemis.tabLayout", ["automatic", "horizontal", "vertical"], \.tabLayout)
         take("artemis.addressBar", ["top", "bottom"], \.addressBar)
+        take("artemis.loadStyle", ["buffer", "pill", "address", "tab"], \.loadStyle)
         take("artemis.startupMode", ["home", "restore"], \.startupMode)
         take("artemis.searchEngine", ["google", "bing", "ecosia", "startpage"], \.searchEngine)
         take("artemis.cookiePolicy", ["allow-all", "block-third-party", "block-all"], \.cookiePolicy)
@@ -824,6 +906,8 @@ final class SettingsStore {
         takeBool("artemis.clearOnQuit", \.clearOnQuit)
         takeBool("artemis.fastDownload", \.fastDownload)
         takeBool("artemis.hideNowPlaying", \.hideNowPlaying)
+        takeBool("artemis.forceDarkPages", \.forceDarkPages)
+        takeBool("artemis.activityDashboard", \.activityDashboard)
         if defaults.object(forKey: "artemis.glassOpacity") != nil {
             let value = min(100, max(10, defaults.double(forKey: "artemis.glassOpacity")))
             if abs(next.glassOpacity - value) > 0.4 {
@@ -859,6 +943,7 @@ final class SettingsStore {
         defaults.set(settings.colorScheme, forKey: "artemis.colorScheme")
         defaults.set(settings.tabLayout, forKey: "artemis.tabLayout")
         defaults.set(settings.addressBar, forKey: "artemis.addressBar")
+        defaults.set(settings.loadStyle, forKey: "artemis.loadStyle")
         defaults.set(settings.glassOpacity, forKey: "artemis.glassOpacity")
         defaults.set(settings.showHomeButton, forKey: "artemis.showHomeButton")
         defaults.set(settings.reduceMotion, forKey: "artemis.reduceMotion")
@@ -875,6 +960,8 @@ final class SettingsStore {
         defaults.set(settings.clearOnQuit, forKey: "artemis.clearOnQuit")
         defaults.set(settings.fastDownload, forKey: "artemis.fastDownload")
         defaults.set(settings.hideNowPlaying, forKey: "artemis.hideNowPlaying")
+        defaults.set(settings.forceDarkPages, forKey: "artemis.forceDarkPages")
+        defaults.set(settings.activityDashboard, forKey: "artemis.activityDashboard")
         if ["off", "light", "strong", "aggressive"].contains(blocker.level) {
             defaults.set(blocker.level, forKey: "artemis.blockerLevel")
         }
