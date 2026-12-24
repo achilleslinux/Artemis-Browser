@@ -8,6 +8,8 @@ function paint(payload) {
   if (look.radius) document.documentElement.style.setProperty('--suggest-radius', `${look.radius}px`);
   if (look.color) document.documentElement.style.setProperty('--suggest-ink', look.color);
   if (look.muted) document.documentElement.style.setProperty('--suggest-muted', look.muted);
+  if (look.font) document.documentElement.style.setProperty('--font-ui', look.font);
+  else document.documentElement.style.removeProperty('--font-ui');
   list.replaceChildren(...items.map((item, itemIndex) => {
     const button = document.createElement('button');
     button.type = 'button';

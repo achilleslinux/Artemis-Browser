@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif);
   background: transparent;
   color: #f1f1f3;
   --glass-border: rgba(255, 255, 255, .16);
@@ -204,24 +204,29 @@ button { -webkit-app-region: no-drag; }
 .toolbar-spacer { width: 2px; }
 .privacy-note { padding: 6px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 999px; background: rgba(255,255,255,.045); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); color: #c8c8cc; font-size: 11px; white-space: nowrap; }
 
-.control-page { position: fixed; inset: 106px 0 0; display: grid; grid-template-columns: 216px minmax(0, 1fr); overflow: hidden; background: var(--control-background); backdrop-filter: blur(42px) saturate(0); -webkit-backdrop-filter: blur(42px) saturate(0); -webkit-app-region: no-drag; }
+.control-page { position: fixed; inset: 106px 0 0; display: grid; grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; background: var(--control-background); backdrop-filter: blur(42px) saturate(0); -webkit-backdrop-filter: blur(42px) saturate(0); -webkit-app-region: no-drag; }
 .control-page[hidden] { display: none !important; }
-.control-sidebar { display: flex; flex-direction: column; gap: 5px; padding: 32px 16px; border-right: 1px solid rgba(255,255,255,.18); background: var(--sidebar-background); box-shadow: inset -1px 0 0 rgba(255,255,255,.06), 12px 0 30px rgba(0,0,0,.12); backdrop-filter: blur(26px) saturate(0); -webkit-backdrop-filter: blur(26px) saturate(0); }
+.control-sidebar { display: flex; flex-direction: column; gap: 5px; min-height: 0; overflow: auto; padding: 32px 16px; border-right: 1px solid rgba(255,255,255,.18); background: var(--sidebar-background); box-shadow: inset -1px 0 0 rgba(255,255,255,.06), 12px 0 30px rgba(0,0,0,.12); backdrop-filter: blur(26px) saturate(0); -webkit-backdrop-filter: blur(26px) saturate(0); }
 .control-sidebar-heading { margin: 0 10px 20px; color: var(--text-primary); font-size: 11px; font-weight: 750; letter-spacing: .22em; }
 .control-nav, .back-to-browser { border: 1px solid transparent; border-radius: 10px; padding: 10px; background: rgba(255,255,255,.018); color: var(--text-secondary); text-align: left; font-size: 14px; transition: background .18s ease, border-color .18s ease, transform .18s ease; }
 .control-nav:hover, .back-to-browser:hover { border-color: rgba(255,255,255,.13); background: rgba(255,255,255,.1); color: var(--text-primary); transform: translateX(2px); }
 .control-nav.active { border-color: rgba(255,255,255,.28); background: linear-gradient(112deg, rgba(255,255,255,.2), rgba(255,255,255,.08)); box-shadow: inset 0 1px 0 rgba(255,255,255,.19); color: var(--text-primary); }
 .back-to-browser { margin-top: auto; color: var(--text-primary); }
-.control-content { overflow: auto; padding: 54px clamp(32px, 7vw, 112px); scrollbar-width: none; }
+.control-content { min-height: 0; overflow: auto; padding: 54px clamp(32px, 7vw, 112px); scrollbar-width: none; }
 .control-content:hover,
+.control-sidebar:hover,
 .site-data-list:hover { scrollbar-width: thin; scrollbar-color: rgba(180, 180, 186, .7) transparent; }
 .control-content::-webkit-scrollbar,
+.control-sidebar::-webkit-scrollbar,
 .site-data-list::-webkit-scrollbar { width: 0; height: 0; background: transparent; }
 .control-content:hover::-webkit-scrollbar,
+.control-sidebar:hover::-webkit-scrollbar,
 .site-data-list:hover::-webkit-scrollbar { width: 10px; height: 10px; }
 .control-content::-webkit-scrollbar-thumb,
+.control-sidebar::-webkit-scrollbar-thumb,
 .site-data-list::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(180, 180, 186, .72); }
 .control-content::-webkit-scrollbar-track,
+.control-sidebar::-webkit-scrollbar-track,
 .site-data-list::-webkit-scrollbar-track { background: transparent; }
 .control-section { max-width: 760px; }
 .control-eyebrow { margin: 0 0 9px; color: var(--text-secondary); font-size: 11px; font-weight: 750; letter-spacing: .19em; }

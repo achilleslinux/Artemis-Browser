@@ -171,6 +171,7 @@ final class BrowserTab: Identifiable {
         configuration.allowsAirPlayForMediaPlayback = !isPrivate
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.addUserScript(WKUserScript(source: NowPlayingGuard.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.userContentController.addUserScript(WKUserScript(source: BlockerEngine.youtubeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         let world = WKContentWorld.world(name: "artemis")
         configuration.userContentController.add(videoBridge, contentWorld: world, name: "artemisVideo")
         configuration.userContentController.addUserScript(WKUserScript(source: VideoGesture.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
@@ -299,6 +300,7 @@ final class BrowserModel {
         await BlockerEngine.shared.rebuild(store.blocker)
         for tab in tabs {
             BlockerEngine.shared.install(on: tab.webView)
+            BlockerEngine.shared.applyYouTube(on: tab.webView)
             if reloadPages, tab.url != nil { tab.webView.reload() }
         }
     }

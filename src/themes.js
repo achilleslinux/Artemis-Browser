@@ -150,7 +150,31 @@
     }
   }
 
-  const api = { COLOR_PRESETS, GALLERY, colorHex, hexToRGB, luminance, isDarkColor, newTabBackground, logoScene, applyColor };
+  // Six faces that ship with every supported macOS, so websites can use them without downloads.
+  // "system" is the default: Artemis keeps the macOS font and websites keep their own.
+  const FONTS = [
+    { id: 'system', name: 'System', detail: 'San Francisco. Websites keep their own fonts.', stack: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif' },
+    { id: 'helvetica', name: 'Helvetica Neue', detail: 'A neutral, classic sans serif.', stack: '"Helvetica Neue", Helvetica, Arial, sans-serif' },
+    { id: 'avenir', name: 'Avenir Next', detail: 'A rounder, geometric sans serif.', stack: '"Avenir Next", Avenir, "Helvetica Neue", sans-serif' },
+    { id: 'georgia', name: 'Georgia', detail: 'A sturdy serif made for screens.', stack: 'Georgia, "Times New Roman", serif' },
+    { id: 'charter', name: 'Charter', detail: 'A calm book serif for long reads.', stack: 'Charter, "Iowan Old Style", Georgia, serif' },
+    { id: 'menlo', name: 'Menlo', detail: 'Monospaced, every letter the same width.', stack: 'Menlo, Monaco, "Courier New", monospace' }
+  ];
+  const DEFAULT_FONT = 'system';
+
+  function fontById(id) {
+    return FONTS.find((font) => font.id === id) || FONTS[0];
+  }
+
+  /** Sets the interface font of a trusted Artemis document; the system font clears the override. */
+  function applyFont(rootElement, id) {
+    const font = fontById(id);
+    if (font.id === DEFAULT_FONT) rootElement.style.removeProperty('--font-ui');
+    else rootElement.style.setProperty('--font-ui', font.stack);
+    rootElement.dataset.font = font.id;
+  }
+
+  const api = { COLOR_PRESETS, GALLERY, FONTS, DEFAULT_FONT, fontById, applyFont, colorHex, hexToRGB, luminance, isDarkColor, newTabBackground, logoScene, applyColor };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ArtemisThemes = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif);
   --page-background: #09090b;
   --page-wash: radial-gradient(80% 90% at 50% 8%, rgba(255, 255, 255, .12), transparent 62%), radial-gradient(68% 75% at 10% 98%, rgba(255, 255, 255, .06), transparent 69%);
   --wallpaper-opacity: .62;

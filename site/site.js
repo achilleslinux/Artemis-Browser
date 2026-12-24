@@ -26,6 +26,27 @@ async function pointAtLatestDmg() {
 
 pointAtLatestDmg();
 
+async function showDownloadCount() {
+  const note = document.querySelector("[data-download-count]");
+  if (!note) return;
+  try {
+    const response = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, {
+      headers: { Accept: "application/vnd.github+json" }
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    const releases = await response.json();
+    const total = releases.reduce((sum, release) => {
+      return sum + (release.assets || []).reduce((count, asset) => count + (Number(asset.download_count) || 0), 0);
+    }, 0);
+    note.hidden = false;
+    note.textContent = total === 1 ? "1 download" : `${total.toLocaleString()} downloads`;
+  } catch {
+    note.hidden = true;
+  }
+}
+
+showDownloadCount();
+
 const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function armReveals() {

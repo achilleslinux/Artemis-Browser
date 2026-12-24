@@ -5,7 +5,7 @@ html, body {
   overflow: hidden;
   background: transparent;
   color: var(--suggest-ink, rgba(255, 255, 255, .92));
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif);
 }
 .suggest-panel {
   position: relative;

@@ -28,6 +28,7 @@ const controlSections = {
   passwords: document.querySelector('#passwords-section'),
   appearance: document.querySelector('#appearance-section'),
   themes: document.querySelector('#themes-section'),
+  fonts: document.querySelector('#fonts-section'),
   search: document.querySelector('#search-section'),
   startup: document.querySelector('#startup-section'),
   profiles: document.querySelector('#profiles-section'),
@@ -107,6 +108,20 @@ function chromeTab() {
   return state.tabs.find((tab) => tab.id === state.focusedTabId) || activeTab();
 }
 
+// Tab updates arrive many times a second while pages load. Writing a value that is already
+// there still dirties layout (and wakes the glass observer), so only write real changes.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function setAttr(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
+function setProp(node, name, value) {
+  if (node[name] !== value) node[name] = value;
+}
+
 function render(nextState) {
   if (!nextState || !Array.isArray(nextState.tabs)) return;
   state = nextState;
@@ -114,7 +129,7 @@ function render(nextState) {
   // Keep close-button nodes stable when loading/title events update the strip.
   // Replacing a pressed button between pointerdown and click loses the click.
   const existing = new Map([...tabStrip.querySelectorAll('.tab')].map((node) => [node.dataset.tabId, node]));
-  state.tabs.forEach((tab) => {
+  const ordered = state.tabs.map((tab) => {
     const node = existing.get(tab.id) || makeTab(tab);
     existing.delete(tab.id);
     updateTabNode(node, tab);
@@ -123,42 +138,149 @@ function render(nextState) {
     node.classList.toggle('focused', tab.id === state.focusedTabId);
     node.classList.toggle('split', Boolean(tab.split));
     node.classList.toggle('loading', Boolean(tab.isLoading));
-    node.setAttribute('aria-selected', String(selected));
-    node.tabIndex = selected ? 0 : -1;
-    node.title = tab.title;
-    node.querySelector('.tab-title').textContent = tab.title;
-    node.querySelector('.tab-close').setAttribute('aria-label', `Close ${tab.title}`);
-    // Keep the new-tab button immediately after the last tab. Spaces stay in front.
-    if (node.nextElementSibling !== newTab) tabStrip.insertBefore(node, newTab);
+    setAttr(node, 'aria-selected', String(selected));
+    setProp(node, 'tabIndex', selected ? 0 : -1);
+    setProp(node, 'title', tab.title);
+    setText(node.querySelector('.tab-title'), tab.title);
+    setAttr(node.querySelector('.tab-close'), 'aria-label', `Close ${tab.title}`);
+    return node;
   });
   for (const node of existing.values()) node.remove();
+  // Move only the nodes that are out of order; the new-tab button stays after the last tab
+  // and anything in front of the tabs (spaces) stays put.
+  let slot = tabStrip.querySelector(':scope > .tab') || newTab;
+  for (const node of ordered) {
+    if (node === slot) slot = node.nextElementSibling || newTab;
+    else tabStrip.insertBefore(node, slot);
+  }
 
   const loading = Boolean(active?.isLoading);
   syncLoadBar(loading);
-  savePage.disabled = !active || active.isInternal || !active.url;
+  setProp(savePage, 'disabled', !active || active.isInternal || !active.url);
   addressForm.classList.toggle('loading', loading);
-  reload.textContent = loading ? '✕' : '↻';
+  setText(reload, loading ? '✕' : '↻');
   reload.classList.toggle('stop', loading);
-  reload.setAttribute('aria-label', loading ? 'Stop loading' : 'Reload');
-  reload.title = loading ? 'Stop' : 'Reload';
-  back.disabled = !active?.canGoBack;
-  forward.disabled = !active?.canGoForward;
+  setAttr(reload, 'aria-label', loading ? 'Stop loading' : 'Reload');
+  setProp(reload, 'title', loading ? 'Stop' : 'Reload');
+  setProp(back, 'disabled', !active?.canGoBack);
+  setProp(forward, 'disabled', !active?.canGoForward);
   const zoom = active?.zoom || 100;
-  zoomIndicator.hidden = zoom === 100;
-  zoomIndicator.textContent = `${zoom}%`;
-  zoomIndicator.setAttribute('aria-label', `Zoom ${zoom}%. Reset to 100%`);
-  bookmarkStar.hidden = !active || active.isInternal || !active.url;
+  setProp(zoomIndicator, 'hidden', zoom === 100);
+  setText(zoomIndicator, `${zoom}%`);
+  setAttr(zoomIndicator, 'aria-label', `Zoom ${zoom}%. Reset to 100%`);
+  setProp(bookmarkStar, 'hidden', !active || active.isInternal || !active.url);
   bookmarkStar.classList.toggle('active', Boolean(active?.bookmarked));
-  bookmarkStar.setAttribute('aria-pressed', String(Boolean(active?.bookmarked)));
-  bookmarkStar.setAttribute('aria-label', active?.bookmarked ? 'Remove bookmark' : 'Bookmark this tab');
-  bookmarkStar.title = active?.bookmarked ? 'Remove bookmark (⌘D)' : 'Bookmark this tab (⌘D)';
+  setAttr(bookmarkStar, 'aria-pressed', String(Boolean(active?.bookmarked)));
+  setAttr(bookmarkStar, 'aria-label', active?.bookmarked ? 'Remove bookmark' : 'Bookmark this tab');
+  setProp(bookmarkStar, 'title', active?.bookmarked ? 'Remove bookmark (⌘D)' : 'Bookmark this tab (⌘D)');
   if (document.activeElement !== address) {
-    address.value = active?.isInternal ? '' : active?.url || '';
+    setProp(address, 'value', active?.isInternal ? '' : active?.url || '');
   }
-  document.title = document.documentElement.dataset.locked === 'true'
+  setProp(document, 'title', document.documentElement.dataset.locked === 'true'
     ? 'Artemis Browser — Locked'
-    : active?.title ? `${active.title} — Artemis Browser` : 'Artemis Browser';
+    : active?.title ? `${active.title} — Artemis Browser` : 'Artemis Browser');
+  renderSplit();
 }
+
+/*
+ * Split view: each side gets its own address bar and close button, drawn in the strip that
+ * the main process leaves free above both panes (SPLIT_HEADER_HEIGHT in main.cjs).
+ */
+const splitBar = document.querySelector('#split-bar');
+const splitPanes = new Map();
+
+function hostMark(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '').charAt(0).toUpperCase() || '•';
+  } catch {
+    return '•';
+  }
+}
+
+function makeSplitPane(id) {
+  const root = element('div', 'split-pane');
+  root.dataset.tabId = id;
+  root.setAttribute('role', 'group');
+  const mark = element('span', 'split-pane-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  const form = element('form', 'split-pane-form');
+  const input = document.createElement('input');
+  input.className = 'split-pane-address';
+  input.type = 'text';
+  input.inputMode = 'url';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  form.append(input);
+  const close = element('button', 'split-pane-close', '×');
+  close.type = 'button';
+  root.append(mark, form, close);
+
+  const pane = { id, root, mark, form, input, close, url: '' };
+  attachOmnibox(input, form, (value) => window.artemis.navigateTab(id, value));
+  input.addEventListener('focus', () => {
+    window.artemis.focusPane(id, true);
+    input.select();
+  });
+  selectOnFirstClick(input);
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || suggestItems.length) return;
+    event.preventDefault();
+    input.value = pane.url;
+    input.blur();
+  });
+  close.addEventListener('click', () => window.artemis.closeTab(id));
+  // Clicking the bar around the field puts the keyboard in that side's page.
+  root.addEventListener('mousedown', (event) => {
+    if (event.target.closest('input, button')) return;
+    event.preventDefault();
+    window.artemis.focusPane(id);
+  });
+  return pane;
+}
+
+function updateSplitPane(pane, tab, index) {
+  const side = index === 0 ? 'left' : 'right';
+  const title = tab?.title || 'New Tab';
+  pane.url = tab && !tab.isInternal ? tab.url || '' : '';
+  pane.root.classList.toggle('focused', tab?.id === state.focusedTabId);
+  pane.root.classList.toggle('loading', Boolean(tab?.isLoading));
+  setAttr(pane.root, 'aria-label', `${side === 'left' ? 'Left' : 'Right'} side: ${title}`);
+  setText(pane.mark, pane.url ? hostMark(pane.url) : '⌂');
+  setAttr(pane.input, 'aria-label', `Search or enter website for the ${side} side`);
+  setAttr(pane.input, 'placeholder', address.placeholder || 'Search or enter website');
+  setProp(pane.input, 'title', title);
+  if (document.activeElement !== pane.input) setProp(pane.input, 'value', pane.url);
+  setAttr(pane.close, 'aria-label', `Close ${title}`);
+  setProp(pane.close, 'title', `Close this side (${title})`);
+}
+
+function renderSplit() {
+  const ids = state.activeTabId && state.splitTabId ? [state.activeTabId, state.splitTabId] : [];
+  const tabs = ids.map((id) => state.tabs.find((tab) => tab.id === id));
+  const on = tabs.length === 2 && tabs.every(Boolean);
+  setAttr(document.documentElement, 'data-split', on ? 'on' : 'off');
+  setProp(splitBar, 'hidden', !on);
+  for (const [id, pane] of splitPanes) {
+    if (on && ids.includes(id)) continue;
+    pane.root.remove();
+    splitPanes.delete(id);
+  }
+  if (!on) return;
+  const nodes = tabs.map((tab, index) => {
+    const pane = splitPanes.get(tab.id) || makeSplitPane(tab.id);
+    splitPanes.set(tab.id, pane);
+    updateSplitPane(pane, tab, index);
+    return pane.root;
+  });
+  if (splitBar.firstElementChild !== nodes[0] || splitBar.lastElementChild !== nodes[1]) splitBar.replaceChildren(...nodes);
+}
+
+window.artemis.onSplitAddressFocus((id) => {
+  const pane = splitPanes.get(id);
+  if (!pane) return;
+  pane.input.focus();
+  pane.input.select();
+});
 
 const SPEAKER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/><path class="mute" d="m15.5 9.5 5 5m0-5-5 5"/></svg>';
 
@@ -238,24 +360,24 @@ function makeTab(tab) {
   return element;
 }
 
-addressForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const picked = highlightedSuggestion();
-  const value = picked ? (picked.kind === 'history' ? picked.url : picked.title) : address.value.trim();
-  hideSuggestions();
-  if (value) window.artemis.navigate(value);
-  address.blur();
-});
-
+/*
+ * One suggestion panel serves whichever address field has focus: the toolbar's, or the one
+ * above either side of a split view. `omnibox` names that field and how it navigates.
+ */
 let suggestItems = [];
 let suggestIndex = -1;
 let suggestToken = 0;
 let suggestTimer;
+let suggestPanelShown = false;
+const omnibox = { input: address, form: addressForm, go: (value) => window.artemis.navigate(value) };
 
 function hideSuggestions() {
+  clearTimeout(suggestTimer);
   suggestToken += 1;
+  if (!suggestItems.length && suggestIndex === -1 && !suggestPanelShown) return;
   suggestItems = [];
   suggestIndex = -1;
+  suggestPanelShown = false;
   window.artemis.suggestPanel(null);
 }
 
@@ -264,9 +386,9 @@ function highlightedSuggestion() {
 }
 
 function suggestionAnchor() {
-  const rect = addressForm.getBoundingClientRect();
+  const rect = omnibox.form.getBoundingClientRect();
   const root = getComputedStyle(document.documentElement);
-  const form = getComputedStyle(addressForm);
+  const form = getComputedStyle(omnibox.form);
   const parsedRadius = parseFloat(form.borderRadius);
   const radius = Math.min(Number.isFinite(parsedRadius) ? parsedRadius : 18, rect.height / 2);
   return {
@@ -274,6 +396,8 @@ function suggestionAnchor() {
     y: rect.top,
     width: rect.width,
     height: rect.height,
+    // A bottom toolbar opens the panel upwards; a split pane's bar always opens downwards.
+    above: omnibox.input === address && document.documentElement.dataset.addressBar === 'bottom',
     look: {
       tint: root.getPropertyValue('--pane-tint').trim() || '198, 200, 206',
       radius,
@@ -285,55 +409,99 @@ function suggestionAnchor() {
 
 function paintSuggestions() {
   if (!suggestItems.length) {
-    window.artemis.suggestPanel(null);
+    hideSuggestions();
     return;
   }
+  suggestPanelShown = true;
   window.artemis.suggestPanel({ items: suggestItems, index: suggestIndex, anchor: suggestionAnchor() });
 }
 
 function scheduleSuggestions() {
   clearTimeout(suggestTimer);
-  const query = address.value.trim();
-  if (!query || document.activeElement !== address) {
+  const { input } = omnibox;
+  const query = input.value.trim();
+  if (!query || document.activeElement !== input) {
     hideSuggestions();
     return;
   }
   suggestTimer = setTimeout(async () => {
     const token = ++suggestToken;
     const result = await window.artemis.suggest(query);
-    if (token !== suggestToken || document.activeElement !== address || address.value.trim() !== query) return;
+    if (token !== suggestToken || omnibox.input !== input || document.activeElement !== input || input.value.trim() !== query) return;
     suggestItems = Array.isArray(result?.items) ? result.items : [];
     suggestIndex = -1;
     paintSuggestions();
   }, 160);
 }
 
-address.addEventListener('input', scheduleSuggestions);
-address.addEventListener('focus', scheduleSuggestions);
-address.addEventListener('keydown', (event) => {
-  if (!suggestItems.length) return;
-  if (event.key === 'ArrowDown') {
+function submitOmnibox(input, go) {
+  const picked = omnibox.input === input ? highlightedSuggestion() : null;
+  const value = picked ? (picked.kind === 'history' ? picked.url : picked.title) : input.value.trim();
+  hideSuggestions();
+  if (value) go(value);
+  input.blur();
+}
+
+// A click places the caret after the focus event, so select the whole address when the
+// click that focused the field is released, unless the click dragged out its own selection.
+function selectOnFirstClick(input) {
+  let selectOnRelease = false;
+  input.addEventListener('mousedown', () => {
+    selectOnRelease = document.activeElement !== input;
+  });
+  input.addEventListener('mouseup', (event) => {
+    if (!selectOnRelease) return;
+    selectOnRelease = false;
+    if (input.selectionStart !== input.selectionEnd) return;
     event.preventDefault();
-    suggestIndex = Math.min(suggestItems.length - 1, suggestIndex + 1);
-    paintSuggestions();
-  } else if (event.key === 'ArrowUp') {
+    input.select();
+  });
+}
+
+function attachOmnibox(input, form, go) {
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
-    suggestIndex = Math.max(-1, suggestIndex - 1);
-    paintSuggestions();
-  } else if (event.key === 'Escape') {
-    event.preventDefault();
-    hideSuggestions();
-  }
-});
-address.addEventListener('blur', () => setTimeout(hideSuggestions, 120));
+    submitOmnibox(input, go);
+  });
+  input.addEventListener('focus', () => {
+    if (omnibox.input !== input) hideSuggestions();
+    Object.assign(omnibox, { input, form, go });
+    scheduleSuggestions();
+  });
+  input.addEventListener('input', () => {
+    if (omnibox.input === input) scheduleSuggestions();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (omnibox.input !== input || !suggestItems.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      suggestIndex = Math.min(suggestItems.length - 1, suggestIndex + 1);
+      paintSuggestions();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      suggestIndex = Math.max(-1, suggestIndex - 1);
+      paintSuggestions();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      hideSuggestions();
+    }
+  });
+  input.addEventListener('blur', () => setTimeout(() => {
+    if (omnibox.input === input && document.activeElement !== input) hideSuggestions();
+  }, 120));
+}
+
+attachOmnibox(address, addressForm, (value) => window.artemis.navigate(value));
+selectOnFirstClick(address);
 window.addEventListener('resize', () => {
   if (suggestItems.length) paintSuggestions();
 });
 window.artemis.onSuggestionChosen((item) => {
   const value = item?.kind === 'history' ? item.url : item?.title;
+  const { input, go } = omnibox;
   hideSuggestions();
-  if (value) window.artemis.navigate(value);
-  address.blur();
+  if (value) go(value);
+  input.blur();
 });
 
 newTab.addEventListener('click', () => {
@@ -351,17 +519,22 @@ copyPage.addEventListener('click', () => flashToolbarAction(copyPage, () => wind
 pastePage.addEventListener('click', () => flashToolbarAction(pastePage, () => window.artemis.pastePage()));
 screenshotPage.addEventListener('click', () => flashToolbarAction(screenshotPage, () => window.artemis.screenshotPage()));
 savePage.addEventListener('click', () => flashToolbarAction(savePage, () => window.artemis.savePage()));
+// The tabs button keeps the sidebar out until it is used; hovering the window's left edge
+// shows it only while the pointer stays on it (the main process watches the pointer).
 tabsToggle.addEventListener('click', () => {
-  if (document.documentElement.dataset.tabsRevealed === 'on') concealVerticalTabs();
-  else revealVerticalTabs();
+  if (tabsRevealed) concealVerticalTabs();
+  else revealVerticalTabs('pinned');
 });
-tabEdge.addEventListener('mouseenter', revealVerticalTabs);
-tabEdge.addEventListener('mouseleave', scheduleConcealVerticalTabs);
-tabStrip.addEventListener('mouseenter', () => {
-  clearTimeout(hideTabsTimer);
-  if (document.documentElement.dataset.autoHideTabs === 'on') revealVerticalTabs();
+tabEdge.addEventListener('mouseenter', () => {
+  clearTimeout(revealIntentTimer);
+  // A short pause, so sweeping the pointer past the edge doesn't open the sidebar.
+  revealIntentTimer = setTimeout(() => revealVerticalTabs('hover'), 70);
 });
-tabStrip.addEventListener('mouseleave', scheduleConcealVerticalTabs);
+tabEdge.addEventListener('mouseleave', () => clearTimeout(revealIntentTimer));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && tabsRevealed && !event.defaultPrevented) concealVerticalTabs();
+});
+window.artemis.onSidebarConceal(concealVerticalTabs);
 extensions.addEventListener('click', () => window.artemis.openControlPage('extensions'));
 appMenu.addEventListener('click', () => {
   const { x, y, width, height } = appMenu.getBoundingClientRect();
@@ -653,11 +826,13 @@ function applySearchEngine(engine) {
 
 function openControlPage(section) {
   controlPage.hidden = false;
+  document.documentElement.dataset.controlPage = 'open';
   selectControlSection(section);
 }
 
 function hideControlPage() {
   controlPage.hidden = true;
+  document.documentElement.dataset.controlPage = 'closed';
   currentSection = null;
 }
 
@@ -680,6 +855,7 @@ function selectControlSection(section) {
 }
 
 let activityRange = 'day';
+let activityRequest = 0;
 
 async function loadActivity() {
   const body = document.querySelector('#activity-body');
@@ -688,7 +864,12 @@ async function loadActivity() {
   const enabled = latestAppearance?.activityDashboard !== false;
   if (body) body.hidden = !enabled;
   if (!enabled || !chart) return;
+  // Switching the period keeps the last charts on screen, dimmed, until the new numbers land.
+  const request = ++activityRequest;
+  body.classList.add('refreshing');
   const report = await window.artemis.getActivity(activityRange);
+  if (request !== activityRequest) return;
+  body.classList.remove('refreshing');
   if (!report || report.enabled === false) {
     if (body) body.hidden = true;
     return;
@@ -696,6 +877,7 @@ async function loadActivity() {
   if (report.private) {
     summary.textContent = 'A private window doesn’t keep an activity dashboard.';
     chart.replaceChildren();
+    renderActivityShare(null);
     return;
   }
   const count = report.sites?.length || 0;
@@ -710,6 +892,143 @@ async function loadActivity() {
     bar.style.width = `${Math.max(6, Math.round((site.share || 0) * 100))}%`;
     track.append(bar, element('span', 'activity-tip', `${Number(site.visits).toLocaleString()} ${site.visits === 1 ? 'visit' : 'visits'}`));
     row.append(track);
+    return row;
+  }));
+  renderActivityShare(report);
+}
+
+/*
+ * Share of visits as a pie (a ring, with the period's total in the middle). Five named sites
+ * at most, the rest folded into "Other", so every slice stays readable. Slices run largest
+ * first in the fixed categorical order, and the legend beside it lists every name and figure,
+ * so nothing depends on telling colors apart or on hovering.
+ */
+const ACTIVITY_SLICES = 5;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function visitsLabel(visits) {
+  return `${Number(visits).toLocaleString()} ${visits === 1 ? 'visit' : 'visits'}`;
+}
+
+function percentLabel(share) {
+  const percent = share * 100;
+  return `${percent < 1 ? '<1' : percent < 10 ? percent.toFixed(1).replace(/\.0$/, '') : Math.round(percent)}%`;
+}
+
+function activitySlices(report) {
+  const total = Number(report?.total) || 0;
+  const sites = Array.isArray(report?.sites) ? report.sites : [];
+  if (!total) return [];
+  const named = sites.slice(0, ACTIVITY_SLICES).map((site, index) => ({
+    label: site.site,
+    visits: Number(site.visits) || 0,
+    tone: `slot-${index + 1}`
+  }));
+  const other = total - named.reduce((sum, slice) => sum + slice.visits, 0);
+  if (other > 0) {
+    const more = Math.max(0, (Number(report.siteCount) || sites.length) - named.length);
+    named.push({ label: 'Other', detail: more ? `${more.toLocaleString()} more ${more === 1 ? 'site' : 'sites'}` : '', visits: other, tone: 'other' });
+  }
+  return named.map((slice) => ({ ...slice, share: slice.visits / total }));
+}
+
+// An annular sector with a constant gap between neighbours, so the background separates slices.
+function ringSlice(start, end, outer, inner, gap) {
+  const center = 100;
+  const point = (radius, angle) => `${(center + radius * Math.cos(angle)).toFixed(2)} ${(center + radius * Math.sin(angle)).toFixed(2)}`;
+  const outerPad = Math.min(gap / 2 / outer, (end - start) / 4);
+  const innerPad = Math.min(gap / 2 / inner, (end - start) / 4);
+  const outerStart = start + outerPad;
+  const outerEnd = end - outerPad;
+  const innerStart = start + innerPad;
+  const innerEnd = end - innerPad;
+  const large = outerEnd - outerStart > Math.PI ? 1 : 0;
+  return [
+    `M ${point(outer, outerStart)}`,
+    `A ${outer} ${outer} 0 ${large} 1 ${point(outer, outerEnd)}`,
+    `L ${point(inner, innerEnd)}`,
+    `A ${inner} ${inner} 0 ${large} 0 ${point(inner, innerStart)}`,
+    'Z'
+  ].join(' ');
+}
+
+function renderActivityShare(report) {
+  const section = document.querySelector('#activity-share');
+  const donut = document.querySelector('#activity-donut');
+  const legend = document.querySelector('#activity-legend');
+  const tip = document.querySelector('#activity-donut-tip');
+  if (!section || !donut || !legend) return;
+  const slices = activitySlices(report);
+  // One slice is a whole, not a split; the bars above already say everything.
+  section.hidden = slices.length < 2;
+  if (section.hidden) {
+    donut.replaceChildren();
+    legend.replaceChildren();
+    return;
+  }
+  document.querySelector('#activity-donut-total').textContent = Number(report.total).toLocaleString();
+  document.querySelector('#activity-donut-unit').textContent = report.total === 1 ? 'visit' : 'visits';
+  donut.setAttribute('aria-label', `Share of visits: ${slices.map((slice) => `${slice.label} ${percentLabel(slice.share)}`).join(', ')}.`);
+
+  const paths = [];
+  const rows = [];
+  const highlight = (index) => {
+    section.classList.toggle('highlighting', index !== null);
+    paths.forEach((path, pathIndex) => path.classList.toggle('lit', pathIndex === index));
+    rows.forEach((row, rowIndex) => row.classList.toggle('lit', rowIndex === index));
+  };
+  const showTip = (slice, x, y) => {
+    tip.replaceChildren(
+      element('strong', 'activity-donut-tip-value', `${visitsLabel(slice.visits)} · ${percentLabel(slice.share)}`),
+      element('span', 'activity-donut-tip-label', slice.detail ? `${slice.label} — ${slice.detail}` : slice.label)
+    );
+    tip.hidden = false;
+    const box = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${Math.min(Math.max(x - box.left, 8), box.width - 8)}px`;
+    tip.style.top = `${y - box.top}px`;
+  };
+  const hideTip = () => {
+    tip.hidden = true;
+    highlight(null);
+  };
+
+  let angle = -Math.PI / 2;
+  slices.forEach((slice, index) => {
+    const sweep = slice.share * Math.PI * 2;
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', ringSlice(angle, angle + sweep, 96, 62, 2.4));
+    path.setAttribute('class', `activity-slice ${slice.tone}`);
+    path.setAttribute('tabindex', '0');
+    path.setAttribute('role', 'img');
+    path.setAttribute('aria-label', `${slice.label}: ${visitsLabel(slice.visits)}, ${percentLabel(slice.share)}`);
+    const middle = angle + sweep / 2;
+    path.addEventListener('pointermove', (event) => {
+      highlight(index);
+      showTip(slice, event.clientX, event.clientY);
+    });
+    path.addEventListener('pointerleave', hideTip);
+    path.addEventListener('focus', () => {
+      const box = donut.getBoundingClientRect();
+      const scale = box.width / 200;
+      highlight(index);
+      showTip(slice, box.left + (100 + 79 * Math.cos(middle)) * scale, box.top + (100 + 79 * Math.sin(middle)) * scale);
+    });
+    path.addEventListener('blur', hideTip);
+    paths.push(path);
+    angle += sweep;
+  });
+  donut.replaceChildren(...paths);
+
+  legend.replaceChildren(...slices.map((slice, index) => {
+    const row = element('li', `activity-legend-row ${slice.tone}`);
+    const swatch = element('span', 'activity-legend-swatch');
+    swatch.setAttribute('aria-hidden', 'true');
+    const name = element('span', 'activity-legend-name', slice.label);
+    if (slice.detail) name.append(element('span', 'activity-legend-detail', slice.detail));
+    row.append(swatch, name, element('span', 'activity-legend-visits', visitsLabel(slice.visits)), element('span', 'activity-legend-share', percentLabel(slice.share)));
+    row.addEventListener('pointerenter', () => highlight(index));
+    row.addEventListener('pointerleave', () => highlight(null));
+    rows.push(row);
     return row;
   }));
 }
@@ -946,17 +1265,39 @@ async function finishOnboarding() {
   address.focus();
 }
 
+let aboutInfo = null;
+
+function aboutCheckedLabel(checkedAt) {
+  if (!checkedAt) return 'Not checked yet';
+  const date = new Date(checkedAt);
+  if (Number.isNaN(date.getTime())) return 'Not checked yet';
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function renderAboutDetails(updates = updateState) {
+  if (!aboutInfo) return;
+  document.querySelector('#about-build-version').textContent = `${aboutInfo.version} (${aboutInfo.channel}) (${aboutInfo.arch})`;
+  document.querySelector('#about-chromium').textContent = aboutInfo.chrome;
+  document.querySelector('#about-channel').textContent = aboutInfo.channel;
+  document.querySelector('#about-os').textContent = `macOS ${aboutInfo.os}`;
+  document.querySelector('#about-electron').textContent = aboutInfo.electron;
+  document.querySelector('#about-node').textContent = aboutInfo.node;
+  document.querySelector('#about-v8').textContent = aboutInfo.v8;
+  document.querySelector('#about-checked').textContent = aboutCheckedLabel(updates?.checkedAt);
+  document.querySelector('#about-agent').textContent = aboutInfo.userAgent;
+  document.querySelector('#about-profile').textContent = aboutInfo.profilePath;
+}
+
 async function refreshAbout() {
-  const about = await window.artemis.getAbout();
-  document.querySelector('#about-name').textContent = about.name;
-  document.querySelector('#about-version').textContent = `Version ${about.version}`;
-  document.querySelector('#about-arch').textContent = about.arch;
-  document.querySelector('#about-chromium').textContent = `Chromium ${about.chrome.split('.')[0]}`;
-  document.querySelector('#about-chromium').title = about.chrome;
-  document.querySelector('#about-electron').textContent = `Electron ${about.electron}`;
-  document.querySelector('#about-os').textContent = about.os;
-  document.querySelector('#about-chip').textContent = about.arch;
+  aboutInfo = await window.artemis.getAbout();
+  document.querySelector('#about-name').textContent = aboutInfo.name;
+  document.querySelector('#about-version').textContent = `Version ${aboutInfo.version}`;
+  document.querySelector('#about-arch').textContent = aboutInfo.arch;
   renderUpdates(await window.artemis.getUpdates());
+  renderAboutDetails();
 }
 
 async function refreshExtensions() {
@@ -1022,6 +1363,7 @@ document.querySelector('#find-done').addEventListener('click', () => window.arte
 window.artemis.onFindOpen(({ query }) => {
   const reopening = findBar.hidden;
   findBar.hidden = false;
+  document.documentElement.dataset.findOpen = 'on';
   if (reopening) {
     findInput.value = query || '';
     findCount.textContent = '';
@@ -1032,6 +1374,7 @@ window.artemis.onFindOpen(({ query }) => {
 });
 window.artemis.onFindClose(() => {
   findBar.hidden = true;
+  document.documentElement.dataset.findOpen = 'off';
   findCount.textContent = '';
 });
 window.artemis.onFindResult(({ matches, active }) => {
@@ -1324,7 +1667,9 @@ function placeAddressBar() {
 
 const TOOLBAR_BUTTON_ORDER = ['copy', 'paste', 'screenshot', 'save', 'home'];
 let tabsRevealed = false;
-let hideTabsTimer;
+let tabsRevealMode = 'hover';
+let revealIntentTimer;
+let sentSidebarState = '';
 let loadBarTimer;
 let shownLoadStyle = null;
 
@@ -1384,36 +1729,41 @@ function syncLoadBar(loading) {
 }
 
 function syncVerticalTabs() {
-  const vertical = document.documentElement.dataset.tabLayout === 'vertical';
+  const root = document.documentElement;
+  const vertical = root.dataset.tabLayout === 'vertical';
   const auto = vertical && latestAppearance?.autoHideVerticalTabs === true;
   if (!auto) tabsRevealed = false;
-  document.documentElement.dataset.autoHideTabs = auto ? 'on' : 'off';
-  document.documentElement.dataset.tabsRevealed = auto && tabsRevealed ? 'on' : 'off';
+  const revealed = auto && tabsRevealed;
+  root.dataset.autoHideTabs = auto ? 'on' : 'off';
+  root.dataset.tabsRevealed = revealed ? 'on' : 'off';
   tabsToggle.hidden = !auto;
-  tabsToggle.setAttribute('aria-label', tabsRevealed ? 'Hide tabs' : 'Show tabs');
-  tabsToggle.title = tabsRevealed ? 'Hide tabs' : 'Show tabs';
+  tabsToggle.setAttribute('aria-expanded', String(revealed));
+  tabsToggle.setAttribute('aria-label', revealed ? 'Hide tabs' : 'Show tabs');
+  tabsToggle.title = revealed ? 'Hide tabs' : 'Show tabs';
   tabEdge.hidden = !auto;
-  window.artemis.setSidebarRevealed(auto && tabsRevealed);
+  // The main process slides the page; tell it only when something actually changed.
+  const next = `${revealed}:${tabsRevealMode}`;
+  if (next === sentSidebarState) return;
+  sentSidebarState = next;
+  window.artemis.setSidebarRevealed(revealed, tabsRevealMode);
 }
 
-function revealVerticalTabs() {
+function revealVerticalTabs(mode = 'hover') {
+  clearTimeout(revealIntentTimer);
   if (document.documentElement.dataset.autoHideTabs !== 'on') return;
-  clearTimeout(hideTabsTimer);
+  // Hovering never turns a sidebar opened with the button back into a hover one.
+  if (tabsRevealed && (mode === 'hover' || tabsRevealMode === mode)) return;
   tabsRevealed = true;
+  tabsRevealMode = mode;
   syncVerticalTabs();
 }
 
 function concealVerticalTabs() {
-  if (document.documentElement.dataset.autoHideTabs !== 'on') return;
-  clearTimeout(hideTabsTimer);
+  clearTimeout(revealIntentTimer);
+  if (document.documentElement.dataset.autoHideTabs !== 'on' || !tabsRevealed) return;
   tabsRevealed = false;
+  tabsRevealMode = 'hover';
   syncVerticalTabs();
-}
-
-function scheduleConcealVerticalTabs() {
-  if (document.documentElement.dataset.autoHideTabs !== 'on') return;
-  clearTimeout(hideTabsTimer);
-  hideTabsTimer = setTimeout(concealVerticalTabs, 360);
 }
 
 async function flashToolbarAction(button, task) {
@@ -1475,6 +1825,7 @@ function applyLayoutPreferences(appearance) {
     choice.checked = choice.value === stored;
   });
   document.documentElement.dataset.reduceMotion = appearance.reduceMotion ? 'on' : 'off';
+  ArtemisThemes.applyFont(document.documentElement, appearance.fontFamily);
   const toolbarButtons = Array.isArray(appearance.toolbarButtons)
     ? appearance.toolbarButtons
     : (appearance.showHomeButton === false ? [] : ['home']);
@@ -1524,6 +1875,30 @@ async function refreshBookmarkViews() {
     return chip;
   }));
 }
+
+// Settings › Fonts. Each choice previews itself in its own face; picking one saves the
+// fontFamily preference, which also restyles open websites.
+function renderFontChoices() {
+  const list = document.querySelector('#font-choices');
+  if (!list) return;
+  list.replaceChildren(...ArtemisThemes.FONTS.map((font) => {
+    const choice = element('label', 'font-choice');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'font-family';
+    input.value = font.id;
+    input.checked = font.id === (latestAppearance?.fontFamily || ArtemisThemes.DEFAULT_FONT);
+    const card = element('span', 'font-choice-card');
+    const heading = element('span', 'font-choice-name', font.name);
+    if (font.id === ArtemisThemes.DEFAULT_FONT) heading.append(element('span', 'font-choice-badge', 'Default'));
+    const sample = element('span', 'font-choice-sample', 'The quick brown fox jumps over the lazy dog');
+    sample.style.fontFamily = font.stack;
+    card.append(heading, sample, element('span', 'font-choice-detail', font.detail));
+    choice.append(input, card);
+    return choice;
+  }));
+}
+renderFontChoices();
 
 preferenceControls.forEach((control) => {
   control.addEventListener('change', async (event) => {
@@ -1612,6 +1987,7 @@ function renderUpdates(updates) {
     pauseUpdatesDetail.textContent = 'Skip automatic checks and the update dot for up to 2 months. You can still check yourself from this page.';
   }
   reportProblem.hidden = !updateState.issuesURL;
+  if (aboutInfo) renderAboutDetails(updateState);
   updatePanel.dataset.status = status;
   const checked = checkedAt ? `Last checked ${relativeTime(checkedAt)}.` : '';
   const copy = {
@@ -1642,6 +2018,32 @@ updatePrimary.addEventListener('click', async () => {
 });
 updateSecondary.addEventListener('click', () => window.artemis.openUpdateLink('release'));
 reportProblem.addEventListener('click', () => window.artemis.openUpdateLink('issues'));
+document.querySelector('#about-privacy').addEventListener('click', () => selectControlSection('privacy'));
+document.querySelector('#about-help').addEventListener('click', () => window.artemis.openUpdateLink('help'));
+document.querySelector('#about-notes').addEventListener('click', () => window.artemis.openUpdateLink('release'));
+document.querySelector('#about-profile-open').addEventListener('click', () => window.artemis.showProfileFolder());
+document.querySelector('#about-show-more').addEventListener('click', (event) => {
+  const open = event.currentTarget.textContent === 'Show more';
+  for (const row of document.querySelectorAll('.about-more')) row.hidden = !open;
+  event.currentTarget.textContent = open ? 'Show less' : 'Show more';
+});
+for (const button of document.querySelectorAll('.about-copy')) {
+  button.addEventListener('click', async () => {
+    const panel = button.closest('.about-panel');
+    const text = [...panel.querySelectorAll('dt')].map((label) => {
+      const value = [...label.parentElement.querySelector('dd').childNodes]
+        .filter((node) => node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && node.tagName !== 'BUTTON'))
+        .map((node) => node.textContent)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return `${label.textContent}: ${value}`;
+    }).join('\n');
+    const copied = await window.artemis.copyText(text);
+    button.textContent = copied ? 'Copied' : 'Copy';
+    setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+  });
+}
 window.artemis.onUpdatesChanged(renderUpdates);
 window.artemis.getUpdates().then(renderUpdates);
 
@@ -1686,6 +2088,7 @@ function applyWindowInfo(info) {
     tickTimer();
     timerInterval = setInterval(tickTimer, 1000);
   }
+  refreshBookmarkViews();
 }
 
 profileButton.addEventListener('click', () => window.artemis.showProfileMenu());

@@ -20,6 +20,13 @@ const HORIZONTAL_TOOLBAR_HEIGHT = 61;
 const VERTICAL_TOOLBAR_HEIGHT = 52;
 const VERTICAL_SIDEBAR_WIDTH = 240;
 const VERTICAL_TAB_EDGE = 12;
+// An auto-hidden sidebar slides the page over instead of resizing it, so the page never re-lays out.
+const SIDEBAR_SHIFT = VERTICAL_SIDEBAR_WIDTH - VERTICAL_TAB_EDGE;
+const SIDEBAR_SLIDE_MS = 180;
+const SIDEBAR_HIDE_DELAY_MS = 280;
+// Each side of a split view gets its own address bar above it. Keep in sync with shell.css.
+const SPLIT_HEADER_HEIGHT = 40;
+const SPLIT_GAP = 8;
 const BOOKMARKS_BAR_HEIGHT = 34;
 const TAB_LAYOUTS = new Set(['horizontal', 'vertical', 'automatic']);
 const ADDRESS_BARS = new Set(['top', 'bottom']);
@@ -47,6 +54,7 @@ const PREFERENCES = {
   dailyWallpaper: { fallback: true, valid: isBoolean },
   forceDarkPages: { fallback: false, valid: isBoolean },
   activityDashboard: { fallback: true, valid: isBoolean },
+  fontFamily: { fallback: THEMES.DEFAULT_FONT, valid: (value) => THEMES.FONTS.some((font) => font.id === value) },
   startupMode: { fallback: 'home', valid: (value) => value === 'home' || value === 'restore' },
   warnBeforeQuit: { fallback: false, valid: isBoolean },
   autoCheckUpdates: { fallback: true, valid: isBoolean }
@@ -90,6 +98,41 @@ const execFileAsync = promisify(execFile);
 const storeFile = (directory, name) => (directory ? path.join(directory, name) : null);
 
 /**
+ * Saves a store off the main thread without blocking the browser. Each write goes to a
+ * temporary file that replaces the store only if no newer write started meanwhile, so a
+ * slow background write can never overwrite the final synchronous save made at quit.
+ */
+class StoreWriter {
+  constructor(file) {
+    this.file = file;
+    this.generation = 0;
+  }
+
+  // True while a background write has not landed; quitting then saves synchronously.
+  get busy() {
+    return this.inFlight > 0;
+  }
+
+  write(payload) {
+    const generation = ++this.generation;
+    const temp = `${this.file}.${process.pid}-${generation}.tmp`;
+    this.inFlight = (this.inFlight || 0) + 1;
+    return fs.writeFile(temp, payload)
+      .then(() => (generation === this.generation ? fs.rename(temp, this.file) : fs.rm(temp, { force: true })))
+      .catch((error) => {
+        fs.rm(temp, { force: true }).catch(() => {});
+        throw error;
+      })
+      .finally(() => { this.inFlight -= 1; });
+  }
+
+  writeSync(payload) {
+    this.generation += 1;
+    fsSync.writeFileSync(this.file, payload);
+  }
+}
+
+/**
  * Manages the web contents that make up Artemis tabs. The window's own web
  * contents is only the trusted browser chrome; each website receives a
  * separate, sandboxed WebContentsView.
@@ -106,6 +149,11 @@ class TabManager {
     this.focusedTabId = null;
     this.spaceTab = new Map();
     this.closedTabs = [];
+    // Horizontal offset of the page while an auto-hidden sidebar is out (animated by slideSidebar).
+    this.shift = 0;
+    this.slide = null;
+    this.emitTimer = null;
+    this.lastEmit = 0;
   }
 
   spaceId() {
@@ -116,8 +164,54 @@ class TabManager {
     return [...this.tabs.values()].filter((tab) => (tab.spaceId || 'personal') === space).map((tab) => tab.id);
   }
 
-  createTab(target, { active = true, index, pinned = false, spaceId } = {}) {
+  /**
+   * A lazy tab (from session restore) shows its saved address and title but loads
+   * nothing until it is first displayed, so restoring many tabs stays quick.
+   */
+  createTab(target, { active = true, index, pinned = false, spaceId, lazy = false, title = '' } = {}) {
     const id = `tab-${this.nextTabId++}`;
+    const tab = {
+      id,
+      view: null,
+      title: 'New Tab',
+      url: '',
+      isInternal: !target,
+      pinned,
+      spaceId: spaceId || this.spaceId(),
+      attached: false,
+      lazy: false
+    };
+    const lazyURL = lazy && target ? normaliseAddress(target, appearanceManager?.searchEngine) : null;
+    if (lazyURL) {
+      Object.assign(tab, { lazy: true, isInternal: false, url: lazyURL, title: cleanTitle(title) || websiteOf(lazyURL) || lazyURL });
+    }
+    this.tabs.set(id, tab);
+    if (Number.isInteger(index)) this.moveTab(id, index);
+    this.keepPinnedFirst();
+
+    // A restored tab stays unloaded, with no renderer, until it is first shown.
+    if (tab.lazy) {
+      if (active) this.activateTab(id);
+      else this.emitState();
+      return id;
+    }
+
+    const view = this.ensureView(tab);
+    if (active || !this.activeTabId) this.activateTab(id);
+    else this.emitState();
+
+    if (target) this.navigate(id, target);
+    else {
+      view.webContents.loadFile(NEW_TAB_FILE).catch((error) => {
+        console.error('Unable to load the Artemis new-tab page:', error);
+      });
+    }
+    return id;
+  }
+
+  ensureView(tab) {
+    if (!tab) return null;
+    if (tab.view && !tab.view.webContents.isDestroyed()) return tab.view;
     const view = new WebContentsView({
       webPreferences: {
         contextIsolation: true,
@@ -125,41 +219,16 @@ class TabManager {
         sandbox: true,
         webSecurity: true,
         webviewTag: false,
+        backgroundThrottling: true,
         session: this.context.profile.session,
         preload: path.join(__dirname, 'newtab-preload.cjs')
       }
     });
-
-    const tab = {
-      id,
-      view,
-      title: 'New Tab',
-      url: '',
-      isInternal: !target,
-      pinned,
-      spaceId: spaceId || this.spaceId(),
-      attached: false
-    };
-    this.tabs.set(id, tab);
-    if (Number.isInteger(index)) this.moveTab(id, index);
-    this.keepPinnedFirst();
+    tab.view = view;
+    registerContents(view.webContents, this.context);
     applyTabBackground(tab);
     this.trackTab(tab);
-
-    if (active || !this.activeTabId) {
-      this.activateTab(id);
-    } else {
-      this.emitState();
-    }
-
-    if (target) {
-      this.navigate(id, target);
-    } else {
-      view.webContents.loadFile(NEW_TAB_FILE).catch((error) => {
-        console.error('Unable to load the Artemis new-tab page:', error);
-      });
-    }
-    return id;
+    return view;
   }
 
   trackTab(tab) {
@@ -183,8 +252,11 @@ class TabManager {
     });
     on('did-navigate', (_event, url) => {
       tab.historyEntryId = historyManager?.record(url);
+      // The new document exists from here, so a chosen font applies before the first paint.
+      applyPageFont(contents, { url, fresh: true });
       updateFromContents();
     });
+    on('dom-ready', () => applyPageFont(contents));
     on('did-finish-load', () => {
       adBlocker.paint(contents);
       installHoverScrollbar(contents);
@@ -211,7 +283,10 @@ class TabManager {
       this.emitState();
     });
     on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) tab.historyEntryId = historyManager?.record(url, contents.getTitle());
+      if (isMainFrame) {
+        tab.historyEntryId = historyManager?.record(url, contents.getTitle());
+        adBlocker.paint(contents);
+      }
       updateFromContents();
     });
     on('audio-state-changed', () => this.emitState());
@@ -223,6 +298,8 @@ class TabManager {
     });
     on('focus', () => {
       if (tab.id !== this.activeTabId && tab.id !== this.splitId) return;
+      // Clicking into the page puts away a sidebar that was opened with the tabs button.
+      if (this.context.verticalTabsRevealed) concealSidebar(this.context);
       if (this.focusedTabId === tab.id) return;
       this.focusedTabId = tab.id;
       this.emitState();
@@ -280,14 +357,25 @@ class TabManager {
 
   attachView(tab) {
     if (!tab || tab.attached || this.window.isDestroyed()) return;
-    this.window.contentView.addChildView(tab.view);
+    const view = this.ensureView(tab);
+    if (!view) return;
+    this.window.contentView.addChildView(view);
     tab.attached = true;
+    this.wake(tab);
+  }
+
+  /** Starts loading a lazily restored tab. */
+  wake(tab) {
+    if (!tab?.lazy) return;
+    tab.lazy = false;
+    this.ensureView(tab);
+    this.navigate(tab.id, tab.url);
   }
 
   detachView(tab) {
     const record = typeof tab === 'string' ? this.tabs.get(tab) : tab;
     if (!record || !record.attached || this.window.isDestroyed()) return;
-    this.window.contentView.removeChildView(record.view);
+    if (record.view) this.window.contentView.removeChildView(record.view);
     record.attached = false;
   }
 
@@ -318,14 +406,20 @@ class TabManager {
     if (!tab || (id !== this.activeTabId && id !== this.splitId)) return;
     const changed = this.focusedTabId !== id;
     this.focusedTabId = id;
-    if (!tab.view.webContents.isDestroyed() && !tab.view.webContents.isFocused()) tab.view.webContents.focus();
+    if (tab.view && !tab.view.webContents.isDestroyed() && !tab.view.webContents.isFocused()) tab.view.webContents.focus();
     if (changed) this.emitState();
   }
 
-  // A choice made on the new-tab page fills the other pane, so the start page stays put.
+  // Like focusPane(), but keeps keyboard focus where it is (in a pane's address bar).
+  selectPane(id) {
+    if (!this.tabs.has(id) || (id !== this.activeTabId && id !== this.splitPartner()?.id)) return;
+    if (this.focusedTabId === id) return;
+    this.focusedTabId = id;
+    this.emitState();
+  }
+
+  // Each side of a split is independent: a choice made on a new-tab page opens in that same pane.
   paneForPick(sender) {
-    const partner = this.splitPartner();
-    if (partner && sender?.isInternal && sender.id === this.activeTabId) return partner.id;
     return sender?.id || this.chromeTab()?.id;
   }
 
@@ -360,19 +454,22 @@ class TabManager {
     if (beside) this.attachView(beside);
     this.attachedTabId = id;
     this.layoutActiveTab();
-    tab.view.webContents.focus();
+    tab.view?.webContents.focus();
     this.emitState();
   }
 
-  closeTab(id = this.activeTabId) {
+  // With no id this closes the focused pane, so ⌘W in a split closes the side you are using.
+  closeTab(id = this.chromeTab()?.id) {
     const tab = this.tabs.get(id);
     if (!tab) return;
 
     const space = tab.spaceId || 'personal';
     const orderedTabs = this.idsInSpace(space);
     const index = orderedTabs.indexOf(id);
-    const nextId = orderedTabs[index + 1] || orderedTabs[index - 1] || null;
     const wasActive = this.activeTabId === id;
+    // Closing one side of a split leaves the other side on screen.
+    const partner = wasActive ? this.splitPartner() : null;
+    const nextId = partner?.id || orderedTabs[index + 1] || orderedTabs[index - 1] || null;
     if (!tab.isInternal && /^https?:/i.test(tab.url)) {
       this.closedTabs.push({ url: tab.url, index, pinned: tab.pinned, spaceId: space });
       if (this.closedTabs.length > 25) this.closedTabs.shift();
@@ -383,7 +480,10 @@ class TabManager {
     this.detachView(tab);
     if (this.attachedTabId === id) this.attachedTabId = null;
     this.tabs.delete(id);
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    if (tab.view) {
+      unregisterContents(tab.view.webContents);
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    }
 
     if (wasActive) {
       this.activeTabId = null;
@@ -391,6 +491,8 @@ class TabManager {
       else this.createTab(undefined, { spaceId: space });
     } else if (closedPartner) {
       this.layoutActiveTab();
+      const remaining = this.tabs.get(this.activeTabId)?.view.webContents;
+      if (remaining && !remaining.isDestroyed()) remaining.focus();
     }
     this.emitState();
   }
@@ -403,10 +505,12 @@ class TabManager {
     tab.isInternal = false;
     tab.url = target;
     tab.title = 'Loading…';
+    tab.lazy = false;
     this.emitState();
-    tab.view.webContents.loadURL(target).catch((error) => {
+    const view = this.ensureView(tab);
+    view.webContents.loadURL(target).catch((error) => {
       // did-fail-load supplies a user-visible state. Avoid an unhandled promise.
-      if (!tab.view.webContents.isDestroyed()) console.warn('Navigation rejected:', error.message);
+      if (!view.webContents.isDestroyed()) console.warn('Navigation rejected:', error.message);
     });
   }
 
@@ -433,7 +537,7 @@ class TabManager {
     tab.title = 'New Tab';
     tab.url = '';
     this.emitState();
-    tab.view.webContents.loadFile(NEW_TAB_FILE).catch((error) => {
+    this.ensureView(tab).webContents.loadFile(NEW_TAB_FILE).catch((error) => {
       console.error('Unable to load the Artemis new-tab page:', error);
     });
   }
@@ -452,41 +556,78 @@ class TabManager {
     if (partner) this.attachView(partner);
     this.attachedTabId = tab.id;
     this.layoutActiveTab();
-    tab.view.webContents.focus();
+    tab.view?.webContents.focus();
   }
 
   layoutActiveTab() {
     const tab = this.tabs.get(this.activeTabId);
     if (!tab || this.window.isDestroyed() || !tab.attached) return;
     const { width, height } = this.window.getContentBounds();
-    const { top, bottom, left } = contentInsets(this.window);
+    const { top, bottom, left, shift } = contentInsets(this.window);
+    // While the sidebar slides, slideSidebar() owns the offset; otherwise jump to it.
+    if (!this.slide) this.shift = shift;
+    const x = left + this.shift;
     const fullWidth = Math.max(0, width - left);
-    const viewHeight = Math.max(0, height - top - bottom);
     const partner = this.splitPartner();
     if (!partner?.attached) {
-      tab.view.setBounds({ x: left, y: top, width: fullWidth, height: viewHeight });
+      tab.view?.setBounds({ x, y: top, width: fullWidth, height: Math.max(0, height - top - bottom) });
       return;
     }
-    const gap = 8;
-    const pane = Math.max(0, Math.floor((fullWidth - gap) / 2));
-    tab.view.setBounds({ x: left, y: top, width: pane, height: viewHeight });
-    partner.view.setBounds({ x: left + pane + gap, y: top, width: Math.max(0, fullWidth - pane - gap), height: viewHeight });
+    // The shell draws each pane's address bar in the strip left above it.
+    const paneTop = top + SPLIT_HEADER_HEIGHT;
+    const paneHeight = Math.max(0, height - paneTop - bottom);
+    const pane = Math.max(0, Math.floor((fullWidth - SPLIT_GAP) / 2));
+    tab.view?.setBounds({ x, y: paneTop, width: pane, height: paneHeight });
+    partner.view?.setBounds({ x: x + pane + SPLIT_GAP, y: paneTop, width: Math.max(0, fullWidth - pane - SPLIT_GAP), height: paneHeight });
+  }
+
+  /**
+   * Moves the page beside an auto-hidden sidebar. Only the position changes, never the
+   * size, so the website does not re-lay out and the motion stays smooth.
+   */
+  slideSidebar() {
+    const target = contentInsets(this.window).shift;
+    clearInterval(this.slide?.timer);
+    this.slide = null;
+    if (target === this.shift || appearanceManager?.reduceMotion) {
+      this.layoutActiveTab();
+      return;
+    }
+    const from = this.shift;
+    const started = Date.now();
+    const step = () => {
+      const progress = Math.min(1, (Date.now() - started) / SIDEBAR_SLIDE_MS);
+      this.shift = Math.round(from + (target - from) * (1 - (1 - progress) ** 3));
+      if (progress >= 1) {
+        clearInterval(this.slide?.timer);
+        this.slide = null;
+      }
+      if (this.window.isDestroyed()) return;
+      // Timers can fire while another window is current; lay out against this one.
+      runInContext(this.context, () => this.layoutActiveTab());
+    };
+    this.slide = { timer: setInterval(step, 16) };
+    step();
   }
 
   activeContents() {
-    return this.chromeTab()?.view.webContents;
+    return this.chromeTab()?.view?.webContents;
   }
 
   snapshot() {
     const space = this.spaceId();
     const visible = [...this.tabs.values()].filter((tab) => (tab.spaceId || 'personal') === space);
+    // Updates are sent from timers too, so use this window's profile, not the focused one's.
+    const bookmarks = this.context.profile.bookmarks;
     return {
       activeTabId: visible.some((tab) => tab.id === this.activeTabId) ? this.activeTabId : null,
       focusedTabId: this.chromeTab()?.id || null,
       splitTabId: this.splitPartner()?.id || null,
       spaces: this.context.profile.studio?.chrome() || { spaces: [{ id: 'personal', name: 'Personal', color: 'blue' }], activeSpaceId: 'personal' },
       tabs: visible.map((tab) => {
-        const history = tab.view.webContents.navigationHistory;
+        const contents = tab.view?.webContents;
+        const live = contents && !contents.isDestroyed();
+        const history = live ? contents.navigationHistory : null;
         return {
           id: tab.id,
           title: tab.title || (tab.isInternal ? 'New Tab' : 'Untitled'),
@@ -495,20 +636,34 @@ class TabManager {
           canGoBack: history?.canGoBack() || false,
           canGoForward: history?.canGoForward() || false,
           canReopenClosedTab: this.closedTabs.length > 0,
-          zoom: Math.round(tab.view.webContents.getZoomFactor() * 100),
-          bookmarked: Boolean(tab.url && !tab.isInternal && bookmarkManager?.has(tab.url)),
-          isLoading: !tab.view.webContents.isDestroyed() && tab.view.webContents.isLoading(),
+          zoom: live ? Math.round(contents.getZoomFactor() * 100) : 100,
+          bookmarked: Boolean(tab.url && !tab.isInternal && bookmarks?.has(tab.url)),
+          isLoading: Boolean(live && !tab.lazy && contents.isLoading()),
           pinned: tab.pinned,
           split: tab.id === this.splitId,
-          audible: !tab.view.webContents.isDestroyed() && tab.view.webContents.isCurrentlyAudible(),
-          muted: !tab.view.webContents.isDestroyed() && tab.view.webContents.isAudioMuted()
+          audible: Boolean(live && contents.isCurrentlyAudible()),
+          muted: Boolean(live && contents.isAudioMuted())
         };
       })
     };
   }
 
+  /**
+   * Pages fire title, loading and audio events in bursts. The first change is sent at once
+   * and the rest are folded into one update per frame, so the shell re-renders far less.
+   */
   emitState() {
+    if (!this.window || this.window.isDestroyed() || this.emitTimer) return;
+    const wait = this.lastEmit + 16 - Date.now();
+    if (wait <= 0) this.flushState();
+    else this.emitTimer = setTimeout(() => this.flushState(), wait);
+  }
+
+  flushState() {
+    clearTimeout(this.emitTimer);
+    this.emitTimer = null;
     if (!this.window || this.window.isDestroyed()) return;
+    this.lastEmit = Date.now();
     this.window.webContents.send('tabs:changed', this.snapshot());
     this.context.profile.sessionStore?.schedule(this);
   }
@@ -524,19 +679,17 @@ class TabManager {
     if (this.context.profile.studio && this.context.profile.studio.spaces.some((space) => space.id === activeSpace)) {
       this.context.profile.studio.activeSpaceId = activeSpace;
     }
+    // Restored tabs are lazy: only the one on screen loads, so they can all be created in order now.
     tabs.forEach((tab, index) => {
-      const open = () => {
-        if (this.window.isDestroyed()) return;
-        const spaceId = tab.spaceId || 'personal';
-        const known = this.context.profile.studio?.spaces.some((space) => space.id === spaceId);
-        this.createTab(tab.url || undefined, {
-          active: index === active,
-          pinned: Boolean(tab.pinned),
-          spaceId: known ? spaceId : this.spaceId()
-        });
-      };
-      if (index === active) open();
-      else setTimeout(open, 60 + Math.abs(index - active) * 35);
+      const spaceId = tab.spaceId || 'personal';
+      const known = this.context.profile.studio?.spaces.some((space) => space.id === spaceId);
+      this.createTab(tab.url || undefined, {
+        active: index === active,
+        pinned: Boolean(tab.pinned),
+        spaceId: known ? spaceId : this.spaceId(),
+        lazy: true,
+        title: tab.title
+      });
     });
   }
 
@@ -603,15 +756,32 @@ class TabManager {
       return;
     }
     this.clearSplit();
-    if (tab.id === active.id) {
-      const others = this.idsInSpace(active.spaceId).filter((other) => other !== active.id);
-      this.splitId = others[0] || this.createTab(undefined, { active: false, spaceId: active.spaceId || 'personal' });
+    const fresh = tab.id === active.id;
+    if (fresh) {
+      // Splitting the current tab opens a new page beside it, ready for an address.
+      const index = this.idsInSpace(active.spaceId).indexOf(active.id) + 1;
+      this.splitId = this.createTab(undefined, { active: false, index, spaceId: active.spaceId || 'personal' });
     } else {
       this.splitId = tab.id;
     }
     const partner = this.splitPartner();
-    if (partner) this.attachView(partner);
+    // While Settings or the lock screen covers the page, showActiveTab() attaches both panes later.
+    if (partner && active.attached) this.attachView(partner);
     this.layoutActiveTab();
+    if (fresh && partner) {
+      // Send the split first so the shell has drawn the pane whose address bar it should focus.
+      this.focusedTabId = partner.id;
+      this.flushState();
+      const focusAddress = () => {
+        if (this.window.isDestroyed() || this.splitId !== partner.id || this.focusedTabId !== partner.id) return;
+        this.window.webContents.focus();
+        this.window.webContents.send('split:focus-address', partner.id);
+      };
+      focusAddress();
+      // A view takes keyboard focus when its first page starts loading; hand it back once loaded.
+      partner.view?.webContents.once('did-finish-load', () => runInContext(this.context, focusAddress));
+      return;
+    }
     this.emitState();
   }
 
@@ -731,7 +901,7 @@ function webStoreFrameURL(event) {
 }
 
 function isTabContents(contents) {
-  return [...contexts].some((context) => [...context.tabManager.tabs.values()].some((tab) => tab.view.webContents === contents));
+  return [...contexts].some((context) => [...context.tabManager.tabs.values()].some((tab) => tab.view?.webContents === contents));
 }
 
 function showMessage(options) {
@@ -1110,6 +1280,7 @@ class AppearanceManager {
     }
     await this.persist();
     if (key === 'forceDarkPages') applyForceDarkToOpenPages();
+    if (key === 'fontFamily') applyFontToOpenPages();
     for (const context of contexts) context.tabManager.layoutActiveTab();
     sendToAllWindows('appearance:changed', this.snapshot());
     this.notifyTabs();
@@ -1123,7 +1294,7 @@ class AppearanceManager {
 
   notifyTabs() {
     for (const tab of [...contexts].flatMap((context) => [...context.tabManager.tabs.values()])) {
-      if (tab.isInternal && !tab.view.webContents.isDestroyed()) {
+      if (tab.isInternal && tab.view && !tab.view.webContents.isDestroyed()) {
         tab.view.webContents.send('appearance:changed', this.snapshot());
       }
     }
@@ -1371,7 +1542,7 @@ class ThemeManager {
     for (const context of contextsForProfile(this.profile)) {
       context.window.webContents.send('theme:changed', snapshot);
       for (const tab of context.tabManager.tabs.values()) {
-        if (tab.isInternal && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('theme:changed', snapshot);
+        if (tab.isInternal && tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('theme:changed', snapshot);
       }
     }
     return snapshot;
@@ -1393,8 +1564,8 @@ async function confirmThemeInstall(name) {
 const SEARCH_ENGINE_NAMES = { google: 'Google', bing: 'Bing', ecosia: 'Ecosia', startpage: 'Startpage' };
 
 function showPageContextMenu(tab, params) {
-  const contents = tab.view.webContents;
-  if (!mainWindow || contents.isDestroyed()) return;
+  const contents = tab.view?.webContents;
+  if (!mainWindow || !contents || contents.isDestroyed()) return;
   const sections = [];
   const openInNewTab = (url) => tabManager?.createTab(url, { active: false, index: tabManager.indexOf(tab.id) + 1 });
   const httpURL = (url) => /^https?:/i.test(url || '');
@@ -1473,18 +1644,18 @@ function showPageContextMenu(tab, params) {
 function showTabContextMenu(id) {
   const tab = tabManager?.tabs.get(id);
   if (!tab || !mainWindow) return;
-  const contents = tab.view.webContents;
+  const contents = tab.view?.webContents;
   const ids = tabManager.idsInSpace(tab.spaceId);
   const index = ids.indexOf(id);
   const others = [...tabManager.tabs.values()].filter((other) => other.id !== id && !other.pinned && (other.spaceId || 'personal') === (tab.spaceId || 'personal'));
   const menu = Menu.buildFromTemplate([
     { label: 'New Tab to the Right', click: () => { if (controlPageOpen) closeControlPage(); tabManager.createTab(undefined, { index: tabManager.idsInSpace(tab.spaceId).indexOf(id) + 1, spaceId: tab.spaceId }); } },
     { type: 'separator' },
-    { label: 'Reload', click: () => contents.reload() },
+    { label: 'Reload', click: () => (tab.lazy ? tabManager.wake(tab) : contents.reload()) },
     { label: 'Duplicate', click: () => tabManager.duplicateTab(id) },
     { label: tab.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => tabManager.togglePin(id) },
     { label: tabManager.splitId === id || (tabManager.activeTabId === id && tabManager.splitId) ? 'Close Split View' : 'Split View', click: () => tabManager.splitWith(id) },
-    { label: contents.isAudioMuted() ? 'Unmute Site' : 'Mute Site', click: () => tabManager.toggleMute(id) },
+    { label: contents?.isAudioMuted() ? 'Unmute Site' : 'Mute Site', click: () => tabManager.toggleMute(id) },
     { type: 'separator' },
     { label: 'Close Tab', click: () => closeActiveTab(id) },
     { label: 'Close Other Tabs', enabled: others.length > 0, click: () => tabManager.closeOtherTabs(id) },
@@ -1492,7 +1663,9 @@ function showTabContextMenu(id) {
     { type: 'separator' },
     { label: 'Reopen Closed Tab', accelerator: 'CommandOrControl+Shift+T', enabled: tabManager.closedTabs.length > 0, click: () => tabManager.reopenClosedTab() }
   ]);
-  menu.popup({ window: mainWindow });
+  const context = currentContext;
+  if (context) context.sidebarHeld = true;
+  menu.popup({ window: mainWindow, callback: () => { if (context) context.sidebarHeld = false; } });
 }
 
 function updateRepository() {
@@ -1776,7 +1949,7 @@ open "$dest"
 }
 
 function openTrustedURL(url) {
-  if (onboardingOpen || !/^https:\/\/github\.com\//.test(url)) return;
+  if (onboardingOpen || !(/^https:\/\/github\.com\//.test(url) || /^https:\/\/achilleslinux\.github\.io\/Artemis-Browser\/?/.test(url))) return;
   if (controlPageOpen) closeControlPage();
   tabManager?.createTab(url);
 }
@@ -1785,6 +1958,7 @@ function openTrustedURL(url) {
 class SessionManager {
   constructor(directory = app.getPath('userData')) {
     this.storePath = path.join(directory, 'session.json');
+    this.writer = new StoreWriter(this.storePath);
     this.pending = null;
     this.timer = null;
   }
@@ -1794,8 +1968,13 @@ class SessionManager {
       const stored = JSON.parse(await fs.readFile(this.storePath, 'utf8'));
       const tabs = (Array.isArray(stored.tabs) ? stored.tabs : [])
         .map((entry) => (typeof entry === 'string'
-          ? { url: entry, pinned: false, spaceId: 'personal' }
-          : { url: String(entry?.url || ''), pinned: entry?.pinned === true, spaceId: /^[a-z0-9-]{1,40}$/.test(entry?.spaceId) ? entry.spaceId : 'personal' }))
+          ? { url: entry, pinned: false, spaceId: 'personal', title: '' }
+          : {
+            url: String(entry?.url || ''),
+            pinned: entry?.pinned === true,
+            spaceId: /^[a-z0-9-]{1,40}$/.test(entry?.spaceId) ? entry.spaceId : 'personal',
+            title: cleanTitle(entry?.title)
+          }))
         .filter(({ url }) => url === '' || /^https?:/i.test(url));
       if (!tabs.length) return null;
       const activeIndex = Number.isInteger(stored.activeIndex) && stored.activeIndex < tabs.length ? stored.activeIndex : 0;
@@ -1805,27 +1984,67 @@ class SessionManager {
     }
   }
 
-  schedule(manager) {
-    const tabs = [...manager.tabs.values()];
-    this.pending = {
-      tabs: tabs.map((tab) => ({
-        url: tab.isInternal || !/^https?:/i.test(tab.url) ? '' : tab.url,
-        pinned: tab.pinned,
-        spaceId: tab.spaceId || 'personal'
-      })),
-      activeIndex: Math.max(0, tabs.findIndex((tab) => tab.id === manager.activeTabId))
-    };
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.flush(), 1000);
+  /** Erases the saved tabs immediately (used when the browser lock is reset). */
+  clear() {
+    this.manager = null;
+    this.pending = { tabs: [], activeIndex: 0 };
+    this.flush();
   }
 
-  flush() {
+  // Called on every tab update; the payload is only built when it is about to be written.
+  schedule(manager) {
+    this.manager = manager;
+    if (this.timer) return;
+    this.timer = setTimeout(() => this.flush({ sync: false }), 1000);
+  }
+
+  capture() {
+    const manager = this.manager;
+    if (!manager) return;
+    this.manager = null;
+    const tabs = [...manager.tabs.values()];
+    this.pending = {
+      tabs: tabs.map((tab) => {
+        const saved = !tab.isInternal && /^https?:/i.test(tab.url);
+        return {
+          url: saved ? tab.url : '',
+          title: saved && tab.title !== 'Loading…' ? cleanTitle(tab.title) : '',
+          pinned: tab.pinned,
+          spaceId: tab.spaceId || 'personal'
+        };
+      }),
+      activeIndex: Math.max(0, tabs.findIndex((tab) => tab.id === manager.activeTabId))
+    };
+  }
+
+  /** Writes in the background while running; quitting writes synchronously so nothing is lost. */
+  flush({ sync = true } = {}) {
     clearTimeout(this.timer);
-    if (!this.pending) return;
+    this.timer = null;
+    this.capture();
+    const landing = sync && this.writer.busy;
+    let payload = this.pending ? JSON.stringify(this.pending) : null;
+    this.pending = null;
+    if (payload === null) {
+      // Nothing new, but a background write may not have landed yet: save it again now.
+      if (!landing || !this.written) return;
+      payload = this.written;
+    } else if (payload === this.written && !landing) {
+      // Most tab updates (titles, loading) leave the saved session unchanged.
+      return;
+    }
+    this.written = payload;
+    if (!sync) {
+      this.writer.write(payload).catch((error) => {
+        this.written = null;
+        console.warn('Unable to save the Artemis session:', error.message);
+      });
+      return;
+    }
     try {
-      fsSync.writeFileSync(this.storePath, JSON.stringify(this.pending));
-      this.pending = null;
+      this.writer.writeSync(payload);
     } catch (error) {
+      this.written = null;
       console.warn('Unable to save the Artemis session:', error.message);
     }
   }
@@ -2041,8 +2260,21 @@ function googleSuggestions(query) {
 class HistoryManager {
   constructor(directory = app.getPath('userData')) {
     this.storePath = storeFile(directory, 'history.json');
+    this.writer = this.storePath ? new StoreWriter(this.storePath) : null;
     this.entries = [];
     this.saveTimer = null;
+    // Suggestions run on every keystroke; parse each address's host once, not per search.
+    this.hosts = new Map();
+  }
+
+  hostOf(url) {
+    let host = this.hosts.get(url);
+    if (host === undefined) {
+      try { host = new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch { host = null; }
+      if (this.hosts.size > MAX_HISTORY_ENTRIES * 2) this.hosts.clear();
+      this.hosts.set(url, host);
+    }
+    return host;
   }
 
   async restore() {
@@ -2086,8 +2318,8 @@ class HistoryManager {
       const entry = this.entries[index];
       const title = entry.title || '';
       const url = entry.url || '';
-      let host = '';
-      try { host = new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch { continue; }
+      const host = this.hostOf(url);
+      if (host === null) continue;
       const titleText = title.toLowerCase();
       const urlText = url.toLowerCase();
       if (!titleText.includes(needle) && !host.includes(needle) && !urlText.includes(needle)) continue;
@@ -2129,6 +2361,7 @@ class HistoryManager {
     return {
       range: ACTIVITY_RANGES.has(range) ? range : 'day',
       total,
+      siteCount: counts.size,
       sites: sites.map((site) => ({ ...site, share: site.visits / max }))
     };
   }
@@ -2154,15 +2387,22 @@ class HistoryManager {
   changed() {
     notifyLibrary('history');
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.flush(), 800);
+    this.saveTimer = setTimeout(() => this.flush({ sync: false }), 800);
   }
 
-  flush() {
+  /** Saves in the background while browsing; quitting saves synchronously. */
+  flush({ sync = true } = {}) {
+    const pending = Boolean(this.saveTimer);
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    if (!this.storePath) return;
+    if (!this.writer || (!pending && !(sync && this.writer.busy))) return;
+    const payload = JSON.stringify(this.entries);
+    if (!sync) {
+      this.writer.write(payload).catch((error) => console.warn('Unable to save Artemis history:', error.message));
+      return;
+    }
     try {
-      fsSync.writeFileSync(this.storePath, JSON.stringify(this.entries));
+      this.writer.writeSync(payload);
     } catch (error) {
       console.warn('Unable to save Artemis history:', error.message);
     }
@@ -2363,8 +2603,13 @@ class BookmarkManager {
     }
   }
 
+  // Asked for every tab on every tab update. Every change either replaces the array or
+  // changes its length, so that is enough to know when the set of addresses is stale.
   has(url) {
-    return this.bookmarks.some((bookmark) => bookmark.url === url);
+    if (this.urlIndex?.source !== this.bookmarks || this.urlIndex.length !== this.bookmarks.length) {
+      this.urlIndex = { source: this.bookmarks, length: this.bookmarks.length, urls: new Set(this.bookmarks.map((bookmark) => bookmark.url)) };
+    }
+    return this.urlIndex.urls.has(url);
   }
 
   list(query = '') {
@@ -2670,13 +2915,15 @@ function contentInsets(win) {
   const find = findBarOpen ? FIND_BAR_HEIGHT : 0;
   const autoHide = appearanceManager?.autoHideVerticalTabs === true;
   const revealed = contextForWindow(win)?.verticalTabsRevealed === true;
-  const left = !vertical ? 0 : (!autoHide || revealed) ? VERTICAL_SIDEBAR_WIDTH : VERTICAL_TAB_EDGE;
+  // An auto-hidden sidebar keeps the page's size fixed and slides it over by `shift` instead.
+  const left = !vertical ? 0 : autoHide ? VERTICAL_TAB_EDGE : VERTICAL_SIDEBAR_WIDTH;
+  const shift = vertical && autoHide && revealed ? SIDEBAR_SHIFT : 0;
   if (addressBottom) {
     const toolbar = vertical ? VERTICAL_TOOLBAR_HEIGHT : HORIZONTAL_TOOLBAR_HEIGHT;
-    return { top: (vertical ? 0 : TAB_STRIP_HEIGHT) + bookmarks + find, bottom: toolbar, left };
+    return { top: (vertical ? 0 : TAB_STRIP_HEIGHT) + bookmarks + find, bottom: toolbar, left, shift };
   }
   const top = (vertical ? VERTICAL_TOOLBAR_HEIGHT : APP_CHROME_HEIGHT) + bookmarks + find;
-  return { top, bottom: 0, left };
+  return { top, bottom: 0, left, shift };
 }
 
 function normalisePaneColor(value) {
@@ -2848,7 +3095,7 @@ class DailyWallpaper {
 
 // Websites assume Chromium's default white canvas; only the Home page is see-through.
 function applyTabBackground(tab) {
-  tab.view.setBackgroundColor(tab.isInternal ? '#00000000' : '#ffffff');
+  tab.view?.setBackgroundColor(tab.isInternal ? '#00000000' : '#ffffff');
 }
 
 function normaliseGlassOpacity(value) {
@@ -2899,10 +3146,24 @@ function contextForWindow(window) {
   return null;
 }
 
+// Every IPC message is routed through contextForContents(), so tab contents are looked up
+// directly instead of scanning every tab of every window.
+const contentsContexts = new WeakMap();
+
+function registerContents(contents, context) {
+  contentsContexts.set(contents, context);
+}
+
+function unregisterContents(contents) {
+  contentsContexts.delete(contents);
+}
+
 function contextForContents(contents) {
+  const known = contents && contentsContexts.get(contents);
+  if (known && contexts.has(known)) return known;
   for (const context of contexts) {
     if (context.window.webContents === contents || context.menuWindow?.webContents === contents || context.suggestWindow?.webContents === contents) return context;
-    if ([...context.tabManager.tabs.values()].some((tab) => tab.view.webContents === contents)) return context;
+    if ([...context.tabManager.tabs.values()].some((tab) => tab.view?.webContents === contents)) return context;
     if (context.guests) {
       for (const guest of context.guests.values()) {
         if (!guest.window.isDestroyed() && (guest.window.webContents === contents || guest.view.webContents === contents)) return context;
@@ -3122,15 +3383,24 @@ async function loadProfile(id = 'default') {
   await Promise.all([
     profile.theme.restore({ fallbackColor: isDefault ? appearanceManager?.paneColor : undefined }),
     profile.privacy.restore(),
-    profile.history.restore(),
     profile.downloads.restore(),
-    profile.bookmarks.restore(),
-    profile.notes.restore(),
-    profile.startPage.restore(),
-    profile.passwords.restore(),
     Promise.resolve(profile.studio.restore())
   ]);
   loadedProfiles.set(record.id, profile);
+  // History, bookmarks, notes, and the vault are not needed to draw the first window.
+  profile.libraryReady = Promise.all([
+    profile.history.restore(),
+    profile.bookmarks.restore(),
+    profile.notes.restore(),
+    profile.startPage.restore(),
+    profile.passwords.restore()
+  ]).then(() => {
+    for (const context of contexts) {
+      if (context.profile === profile && !context.window.isDestroyed()) sendWindowInfo(context);
+    }
+  }).catch((error) => {
+    console.warn('Unable to restore the Artemis library:', error.message);
+  });
   // Extensions load after the window is up. Each one starts its own renderer.
   profile.extensions.restore().catch((error) => {
     console.warn('Unable to restore Artemis extensions:', error.message);
@@ -3445,8 +3715,7 @@ class LockManager {
       profile.history.clear();
       await profile.startPage.clearVisits();
       await profile.session.clearStorageData().catch(() => {});
-      profile.sessionStore.pending = { tabs: [], activeIndex: 0 };
-      profile.sessionStore.flush();
+      profile.sessionStore.clear();
     }
     for (const context of [...contexts]) {
       runInContext(context, () => {
@@ -3512,6 +3781,7 @@ function createWindow(profile, { restore = null } = {}) {
   context.window = window;
   context.tabManager = new TabManager(window, context);
   contexts.add(context);
+  registerContents(window.webContents, context);
   lastFocusedContext = context;
   useContext(context);
   const showWindow = () => {
@@ -3522,14 +3792,19 @@ function createWindow(profile, { restore = null } = {}) {
   window.webContents.once('did-finish-load', () => {
     showWindow();
     sendWindowInfo(context);
+    setImmediate(() => {
+      if (window.isDestroyed()) return;
+      useContext(context);
+      if (!menuWindow || menuWindow.isDestroyed()) createMenuWindow();
+      context.menuWindow = menuWindow;
+      if (!context.suggestWindow || context.suggestWindow.isDestroyed()) createSuggestWindow(context);
+    });
   });
   updateWindowTitle(context);
   if (restore?.tabs.length) tabManager.restoreSession(restore);
   else tabManager.createTab();
   if (onboardingOpen) tabManager.hideActiveTab();
-  createMenuWindow();
-  context.menuWindow = menuWindow;
-  createSuggestWindow(context);
+  // Menu and suggestion windows start on first use, so launch opens one renderer.
   window.on('focus', () => {
     lastFocusedContext = context;
     useContext(context);
@@ -3540,12 +3815,13 @@ function createWindow(profile, { restore = null } = {}) {
   }));
   window.on('move', () => runInContext(context, hideAppMenu));
   window.on('closed', () => {
+    clearInterval(context.sidebarWatch);
     for (const guest of [...context.guests.values()]) {
       if (!guest.window.isDestroyed()) guest.window.destroy();
     }
     context.guests.clear();
     for (const tab of context.tabManager.tabs.values()) {
-      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+      if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     }
     if (context.suggestWindow && !context.suggestWindow.isDestroyed()) context.suggestWindow.destroy();
     contexts.delete(context);
@@ -3632,10 +3908,15 @@ function openGuest(context, kind, url) {
     if (isMainFrame) applyForceDark(view.webContents, next);
   });
   view.webContents.on('did-finish-load', () => {
+    adBlocker.paint(view.webContents);
     installHoverScrollbar(view.webContents);
     applyForceDark(view.webContents);
   });
-  view.webContents.on('did-navigate', reportURL);
+  view.webContents.on('did-navigate', (event, next) => {
+    applyPageFont(view.webContents, { url: next, fresh: true });
+    reportURL(event, next);
+  });
+  view.webContents.on('dom-ready', () => applyPageFont(view.webContents));
   view.webContents.on('did-navigate-in-page', (event, next, isMainFrame) => {
     if (isMainFrame) reportURL(event, next);
   });
@@ -3711,6 +3992,7 @@ function hideSuggestPanel(context = currentContext) {
 }
 
 function showSuggestPanel(context, items, anchor, index) {
+  if (context && (!context.suggestWindow || context.suggestWindow.isDestroyed())) createSuggestWindow(context);
   const suggestWindow = context?.suggestWindow;
   const owner = context?.window;
   if (!suggestWindow || suggestWindow.isDestroyed() || !owner || owner.isDestroyed()) return;
@@ -3718,7 +4000,7 @@ function showSuggestPanel(context, items, anchor, index) {
   const height = 12 + count * 46;
   const content = owner.getContentBounds();
   const width = Math.max(220, Math.round(Number(anchor.width) || 480));
-  const openAbove = appearanceManager?.addressBar === 'bottom';
+  const openAbove = typeof anchor.above === 'boolean' ? anchor.above : appearanceManager?.addressBar === 'bottom';
   const x = Math.round(content.x + (Number(anchor.x) || 0));
   const y = openAbove
     ? Math.round(content.y + (Number(anchor.y) || 0) - height - 4)
@@ -3735,7 +4017,7 @@ function showSuggestPanel(context, items, anchor, index) {
       detail: String(item?.detail || '').slice(0, 200)
     })),
     index: Number.isInteger(index) ? index : -1,
-    look: { tint, radius: Math.min(24, Math.max(12, Number(anchor.look?.radius) || 18)), color, muted }
+    look: { tint, radius: Math.min(24, Math.max(12, Number(anchor.look?.radius) || 18)), color, muted, font: menuFontStack() }
   };
   context.suggestPayload = payload;
   suggestWindow.setBounds({ x, y, width, height });
@@ -3807,7 +4089,12 @@ function placeAppMenu(anchor = menuAnchor) {
 }
 
 function toggleAppMenu(anchor) {
-  if (!mainWindow || !menuWindow || menuWindow.isDestroyed()) return;
+  if (!mainWindow) return;
+  if (!menuWindow || menuWindow.isDestroyed()) {
+    createMenuWindow();
+    if (currentContext) currentContext.menuWindow = menuWindow;
+  }
+  if (!menuWindow || menuWindow.isDestroyed()) return;
   if (menuWindow.isVisible()) return hideAppMenu();
   // The click on the ⋮ button that blurred an open menu should only close it.
   if (Date.now() - menuHiddenAt < 300) return;
@@ -3838,6 +4125,7 @@ function menuState() {
     canBookmark: canZoom && !tab.isInternal,
     isBookmarked: Boolean(tab && !tab.isInternal && bookmarkManager?.has(tab.url)),
     hasNotes: Boolean(noteManager?.notes.length),
+    font: menuFontStack(),
     isFullScreen: Boolean(mainWindow?.isFullScreen()),
     locked: Boolean(lockManager?.locked)
   };
@@ -3870,7 +4158,7 @@ function setZoom(percent) {
 
 function printActiveTab() {
   const tab = tabManager?.tabs.get(tabManager.activeTabId);
-  if (tab && !tab.isInternal && !controlPageOpen) tab.view.webContents.print();
+  if (tab && !tab.isInternal && !controlPageOpen) tab.view?.webContents.print();
 }
 
 function openFindBar() {
@@ -3923,7 +4211,7 @@ function activeTabRecord() {
 
 async function copyActivePage() {
   const tab = activeTabRecord();
-  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false };
+  if (!tab?.view || tab.view.webContents.isDestroyed()) return { ok: false };
   const contents = tab.view.webContents;
   let selected = '';
   try {
@@ -3942,7 +4230,7 @@ async function copyActivePage() {
 
 function pasteActivePage() {
   const tab = activeTabRecord();
-  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false };
+  if (!tab?.view || tab.view.webContents.isDestroyed()) return { ok: false };
   const contents = tab.view.webContents;
   contents.focus();
   contents.paste();
@@ -3951,7 +4239,7 @@ function pasteActivePage() {
 
 async function captureActivePage() {
   const tab = activeTabRecord();
-  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false, error: 'Nothing to capture.' };
+  if (!tab?.view || tab.view.webContents.isDestroyed()) return { ok: false, error: 'Nothing to capture.' };
   const image = await tab.view.webContents.capturePage();
   if (image.isEmpty()) return { ok: false, error: 'Couldn’t capture this page.' };
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
@@ -3963,7 +4251,7 @@ async function captureActivePage() {
 
 async function saveActivePage() {
   const tab = activeTabRecord();
-  if (!tab || tab.isInternal || tab.view.webContents.isDestroyed()) return { ok: false, error: 'This page can’t be saved.' };
+  if (!tab?.view || tab.isInternal || tab.view.webContents.isDestroyed()) return { ok: false, error: 'This page can’t be saved.' };
   const title = String(tab.title || 'page').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'page';
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Save Page',
@@ -4340,11 +4628,27 @@ ipcMain.on('tabs:navigate', (event, input) => {
   if (controlPageOpen) closeControlPage();
   const context = contextForContents(event.sender);
   const manager = context?.tabManager;
-  const sender = manager && [...manager.tabs.values()].find((tab) => tab.view.webContents === event.sender);
+  const sender = manager && [...manager.tabs.values()].find((tab) => tab.view?.webContents === event.sender);
   const target = sender ? manager.paneForPick(sender) : manager?.chromeTab()?.id;
   if (!manager || !target) return;
   manager.navigate(target, input);
   manager.focusPane(target);
+});
+// The address bar above one side of a split view navigates that side only.
+ipcMain.on('tabs:navigate-tab', (event, id, input) => {
+  if (onboardingOpen || !shellSender(event) || !tabManager) return;
+  if (controlPageOpen) closeControlPage();
+  const tab = tabManager.tabs.get(String(id || ''));
+  if (!tab) return;
+  tabManager.navigate(tab.id, input);
+  tabManager.focusPane(tab.id);
+});
+// Picks which side of a split the toolbar acts on; `typing` leaves keyboard focus in the shell.
+ipcMain.on('tabs:focus-pane', (event, id, typing) => {
+  if (!shellSender(event) || !tabManager) return;
+  const target = String(id || '');
+  if (typing === true) tabManager.selectPane(target);
+  else tabManager.focusPane(target);
 });
 ipcMain.on('tabs:back', () => tabManager?.goBack());
 ipcMain.on('tabs:forward', () => tabManager?.goForward());
@@ -4357,7 +4661,11 @@ ipcMain.handle('updates:check', () => updateManager?.check({ install: true }));
 ipcMain.handle('updates:pause', (_event, days) => updateManager?.pause(days) || { status: 'unconfigured' });
 ipcMain.handle('updates:download', () => updateManager?.install());
 ipcMain.on('updates:open', (_event, kind) => {
-  const target = kind === 'issues' ? updateManager?.snapshot().issuesURL : updateManager?.state.releaseURL || updateManager?.snapshot().releasesURL;
+  const target = kind === 'issues'
+    ? updateManager?.snapshot().issuesURL
+    : kind === 'help'
+      ? 'https://achilleslinux.github.io/Artemis-Browser/'
+      : updateManager?.state.releaseURL || updateManager?.snapshot().releasesURL;
   if (target) openTrustedURL(target);
 });
 ipcMain.on('control-page:open', (_event, section) => openControlPage(section));
@@ -4466,8 +4774,8 @@ function publishBlockCount() {
   for (const context of contexts) {
     if (!context.window.isDestroyed()) context.window.webContents.send('blocker:changed', full);
     for (const tab of context.tabManager.tabs.values()) {
-      const contents = tab.view.webContents;
-      if (contents.isDestroyed()) continue;
+      const contents = tab.view?.webContents;
+      if (!contents || contents.isDestroyed()) continue;
       const url = contents.getURL();
       if (url.startsWith('file:') && url.includes('newtab.html')) contents.send('home:shield', shield);
     }
@@ -4508,9 +4816,82 @@ function applyForceDark(contents, knownURL = '') {
   debug.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: true }).catch(() => {});
 }
 
+/*
+ * The font chosen in Settings › Fonts also applies to websites, through a user-origin style
+ * sheet that outranks a site's own rules. Icon fonts, code, maths and SVG keep their faces:
+ * replacing those turns icons into stray letters and breaks code alignment.
+ */
+const PAGE_FONT_KEEP = [
+  'i', 'svg', 'svg *', 'math', 'math *', 'pre', 'pre *', 'code', 'code *', 'kbd', 'samp', 'tt', 'var',
+  '.fa', '.fas', '.far', '.fab', '.fal', '.fad', '[class^="fa-"]', '[class*=" fa-"]',
+  '[class*="icon" i]', '[class*="symbol" i]', '[class*="glyph" i]', '.material-icons', '[data-icon]',
+  '[aria-hidden="true"]'
+].join(', ');
+const pageFonts = new WeakMap();
+
+function currentFontId() {
+  return THEMES.fontById(appearanceManager?.fontFamily).id;
+}
+
+// Electron cannot remove user-origin sheets, so this is an author sheet that can be taken
+// back; :not(#…) gives it ID-level weight over a site's own !important font rules.
+function pageFontCSS(id) {
+  const font = THEMES.fontById(id);
+  if (font.id === THEMES.DEFAULT_FONT) return '';
+  return `:is(html, body, body :not(${PAGE_FONT_KEEP})):not(#artemis-font-off) { font-family: ${font.stack} !important; }`;
+}
+
+/**
+ * Keeps one inserted font style sheet per website document. `fresh` marks a newly committed
+ * document (it has no inserted CSS yet); `force` re-applies after the setting changes.
+ */
+function applyPageFont(contents, { url = '', fresh = false, force = false } = {}) {
+  if (!contents || contents.isDestroyed()) return;
+  let state = pageFonts.get(contents);
+  if (!state) {
+    state = { generation: 0, keys: [], font: null };
+    pageFonts.set(contents, state);
+  }
+  let address = url;
+  if (!address) {
+    try { address = contents.getURL(); } catch { return; }
+  }
+  const wanted = /^https?:/i.test(address) ? currentFontId() : THEMES.DEFAULT_FONT;
+  if (fresh) {
+    state.keys = [];
+    state.font = null;
+  }
+  if (!force && state.font === wanted) return;
+  const generation = ++state.generation;
+  for (const key of state.keys.splice(0)) contents.removeInsertedCSS(key).catch(() => {});
+  state.font = wanted;
+  const css = pageFontCSS(wanted);
+  if (!css) return;
+  contents.insertCSS(css).then((key) => {
+    if (contents.isDestroyed()) return;
+    if (generation === state.generation) state.keys.push(key);
+    else contents.removeInsertedCSS(key).catch(() => {});
+  }).catch(() => {
+    if (generation === state.generation) state.font = null;
+  });
+}
+
+function menuFontStack() {
+  const font = THEMES.fontById(appearanceManager?.fontFamily);
+  return font.id === THEMES.DEFAULT_FONT ? '' : font.stack;
+}
+
+function applyFontToOpenPages() {
+  for (const context of contexts) {
+    for (const tab of context.tabManager.tabs.values()) if (tab.view) applyPageFont(tab.view.webContents, { force: true });
+    for (const guest of context.guests?.values?.() || []) applyPageFont(guest.view.webContents, { force: true });
+    if (context.menuWindow && !context.menuWindow.isDestroyed()) context.menuWindow.webContents.send('app-menu:font', menuFontStack());
+  }
+}
+
 function applyForceDarkToOpenPages() {
   for (const context of contexts) {
-    for (const tab of context.tabManager.tabs.values()) applyForceDark(tab.view.webContents);
+    for (const tab of context.tabManager.tabs.values()) if (tab.view) applyForceDark(tab.view.webContents);
     for (const guest of context.guests?.values?.() || []) {
       if (!guest.view.webContents.isDestroyed()) applyForceDark(guest.view.webContents);
     }
@@ -4545,18 +4926,68 @@ ipcMain.on('app-menu:resize', (event, height) => {
   menuWindow.setSize(MENU_WIDTH, fitted);
   if (menuWindow.isVisible()) placeAppMenu();
 });
-ipcMain.on('chrome:sidebar-revealed', (event, revealed) => {
+ipcMain.on('chrome:sidebar-revealed', (event, revealed, mode) => {
   const context = contextForContents(event.sender);
-  if (!context || context.window.isDestroyed()) return;
-  context.verticalTabsRevealed = revealed === true;
-  runInContext(context, () => context.tabManager.layoutActiveTab());
+  if (!context || context.window.isDestroyed() || event.sender !== context.window.webContents) return;
+  const next = revealed === true;
+  const changed = context.verticalTabsRevealed !== next;
+  context.verticalTabsRevealed = next;
+  context.sidebarMode = next ? (mode === 'pinned' ? 'pinned' : 'hover') : null;
+  watchSidebarPointer(context);
+  runInContext(context, () => (changed ? context.tabManager.slideSidebar() : context.tabManager.layoutActiveTab()));
 });
+
+function concealSidebar(context) {
+  if (!context?.verticalTabsRevealed || context.window.isDestroyed()) return;
+  context.window.webContents.send('chrome:sidebar-conceal');
+}
+
+/**
+ * Puts away a sidebar that was revealed by hovering the window edge once the pointer has
+ * left it. The shell can't do this itself: it gets no mouse events while the pointer is
+ * over a website, so its mouseleave events are unreliable.
+ */
+function watchSidebarPointer(context) {
+  clearInterval(context.sidebarWatch);
+  context.sidebarWatch = null;
+  if (!context.verticalTabsRevealed || context.sidebarMode !== 'hover') return;
+  let outsideSince = 0;
+  context.sidebarWatch = setInterval(() => {
+    if (context.window.isDestroyed() || !context.verticalTabsRevealed) {
+      clearInterval(context.sidebarWatch);
+      context.sidebarWatch = null;
+      return;
+    }
+    // A tab's context menu opens beside the sidebar; keep the sidebar while it is up.
+    if (context.sidebarHeld) {
+      outsideSince = 0;
+      return;
+    }
+    const point = screen.getCursorScreenPoint();
+    const bounds = context.window.getContentBounds();
+    const inside = point.x >= bounds.x - 4 && point.x < bounds.x + VERTICAL_SIDEBAR_WIDTH + 6
+      && point.y >= bounds.y - 4 && point.y < bounds.y + bounds.height + 4;
+    if (inside) {
+      outsideSince = 0;
+      return;
+    }
+    outsideSince ||= Date.now();
+    if (Date.now() - outsideSince < SIDEBAR_HIDE_DELAY_MS) return;
+    clearInterval(context.sidebarWatch);
+    context.sidebarWatch = null;
+    concealSidebar(context);
+  }, 70);
+}
 ipcMain.on('tabs:zoom-reset', () => setZoom(100));
 ipcMain.on('tabs:open-url', (_event, url, options) => openURLFromLibrary(url, { newTab: options?.newTab === true }));
 ipcMain.on('find:query', (_event, query) => findInActiveTab(query));
 ipcMain.on('find:step', (_event, forward) => findInActiveTab(findQuery, { followUp: true, forward: forward !== false }));
 ipcMain.on('find:close', () => closeFindBar());
-ipcMain.handle('history:list', (_event, query) => historyManager?.list(query) || []);
+ipcMain.handle('history:list', async (event, query) => {
+  const profile = contextForContents(event.sender)?.profile;
+  await profile?.libraryReady;
+  return profile?.history?.list(query) || [];
+});
 ipcMain.on('omnibox:panel', (event, payload) => {
   const context = contextForContents(event.sender);
   if (!context || event.sender !== context.window.webContents) return;
@@ -4581,6 +5012,7 @@ ipcMain.on('omnibox:choose', (event, item) => {
 ipcMain.handle('omnibox:suggest', async (event, query) => {
   const context = contextForContents(event.sender);
   if (!context) return { source: 'history', items: [] };
+  await context.profile.libraryReady;
   const shell = event.sender === context.window.webContents;
   let page = false;
   try {
@@ -4859,14 +5291,18 @@ ipcMain.on('guest:navigate', (event, kind, input) => {
 ipcMain.on('passwords:offer', (event, payload) => {
   const context = contextForContents(event.sender);
   if (!context) return undefined;
-  const tab = [...context.tabManager.tabs.values()].find((item) => item.view.webContents === event.sender);
+  const tab = [...context.tabManager.tabs.values()].find((item) => item.view?.webContents === event.sender);
   if (!tab || tab.isInternal) return undefined;
   const username = String(payload?.username || '').slice(0, 200);
   const secret = String(payload?.password || '').slice(0, 500);
   if (!secret) return undefined;
   return offerSavedLogin(context, event.sender, username, secret);
 });
-ipcMain.handle('bookmarks:list', (_event, query) => bookmarkManager?.list(query) || []);
+ipcMain.handle('bookmarks:list', async (event, query) => {
+  const profile = contextForContents(event.sender)?.profile;
+  await profile?.libraryReady;
+  return profile?.bookmarks?.list(query) || [];
+});
 ipcMain.handle('bookmarks:toggle-active', () => toggleBookmarkForActiveTab());
 ipcMain.handle('bookmarks:rename', (_event, id, title) => bookmarkManager?.rename(id, title));
 ipcMain.handle('bookmarks:remove', (_event, id) => bookmarkManager?.remove(id));
@@ -4920,10 +5356,28 @@ ipcMain.handle('app:about', () => ({
   name: APP_NAME,
   version: app.getVersion(),
   os: process.getSystemVersion(),
-  arch: process.arch === 'arm64' ? 'Apple silicon' : 'Intel',
+  arch: process.arch === 'arm64' ? 'Apple silicon' : process.arch,
+  channel: app.isPackaged ? 'Official Build' : 'Development',
   chrome: process.versions.chrome,
-  electron: process.versions.electron
+  electron: process.versions.electron,
+  node: process.versions.node,
+  v8: process.versions.v8,
+  userAgent: app.userAgentFallback,
+  profilePath: app.getPath('userData'),
+  helpURL: 'https://achilleslinux.github.io/Artemis-Browser/'
 }));
+ipcMain.handle('app:copy-text', (event, value) => {
+  if (!shellSender(event)) return false;
+  const text = String(value || '').slice(0, 4000);
+  if (!text) return false;
+  clipboard.writeText(text);
+  return true;
+});
+ipcMain.handle('app:show-profile', (event) => {
+  if (!shellSender(event)) return false;
+  shell.openPath(app.getPath('userData'));
+  return true;
+});
 ipcMain.handle('blocker:get', () => adBlocker.snapshot());
 ipcMain.handle('blocker:set-level', (_event, level) => adBlocker.setLevel(level));
 ipcMain.handle('blocker:save-edit', (_event, level, blockText, allowText) => adBlocker.saveEdit(level, blockText, allowText));
@@ -4968,7 +5422,7 @@ app.whenReady().then(async () => {
   adBlocker.onChange = () => {
     for (const context of contexts) {
       for (const tab of context.tabManager.tabs.values()) {
-        if (!tab.view.webContents.isDestroyed()) adBlocker.paint(tab.view.webContents);
+        if (tab.view && !tab.view.webContents.isDestroyed()) adBlocker.paint(tab.view.webContents);
       }
     }
   };
@@ -4978,6 +5432,7 @@ app.whenReady().then(async () => {
   const restore = appearanceManager.startupMode === 'restore' ? await profile.sessionStore.read() : null;
   installMenu();
   createWindow(profile, { restore });
+  profile.libraryReady?.catch(() => {});
   if (!onboarded) openOnboarding();
   updateManager.restore().then(() => updateManager.scheduleAutomaticChecks()).catch((error) => {
     console.warn('Unable to restore Artemis update settings:', error.message);

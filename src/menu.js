@@ -9,8 +9,14 @@ const find = document.querySelector('#find');
 const bookmarkTab = document.querySelector('#bookmark-tab');
 const notesItem = document.querySelector('#notes');
 
+function applyFont(stack) {
+  if (stack) document.documentElement.style.setProperty('--font-ui', stack);
+  else document.documentElement.style.removeProperty('--font-ui');
+}
+
 function render(state) {
   if (!state) return;
+  applyFont(state.font);
   for (const item of menu.querySelectorAll('[data-command]')) {
     item.disabled = Boolean(state.locked) && item.dataset.command !== 'quit';
   }
@@ -51,6 +57,10 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('blur', () => document.activeElement?.blur());
+window.artemisMenu.onFont((stack) => {
+  applyFont(stack);
+  reportMenuSize();
+});
 window.artemisMenu.onState(render);
 window.artemisMenu.getState().then(render);
 reportMenuSize();

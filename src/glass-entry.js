@@ -22,9 +22,17 @@ function reconcile() {
     mounted.set(element, root);
   }
 }
+// Text updates (titles, labels, counters) arrive as childList records too; only a change
+// in elements outside the glass layers can add or remove a surface.
+const hasElement = nodes => {
+  for (const node of nodes) if (node.nodeType === 1) return true;
+  return false;
+};
+const relevant = record => (hasElement(record.addedNodes) || hasElement(record.removedNodes))
+  && !record.target.closest?.('.glisse-mount');
 let pending = false;
 const observer = new MutationObserver(records => {
-  if (!records.some(record => !record.target.closest?.('.glisse-mount')) || pending) return;
+  if (pending || !records.some(relevant)) return;
   pending = true;
   requestAnimationFrame(() => { pending = false; reconcile(); });
 });

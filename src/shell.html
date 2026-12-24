@@ -91,6 +91,7 @@
       </div>
       <button id="find-done" class="find-done" type="button">Done</button>
     </div>
+    <div id="split-bar" class="split-bar" hidden aria-label="Split view"></div>
     <section id="control-page" class="control-page" hidden aria-label="Artemis settings">
       <aside class="control-sidebar">
         <div class="control-sidebar-heading">LIBRARY</div>
@@ -103,6 +104,7 @@
         <div class="control-sidebar-heading">SETTINGS</div>
         <button class="control-nav active" data-section="appearance" type="button">Appearance</button>
         <button class="control-nav" data-section="themes" type="button">Themes</button>
+        <button class="control-nav" data-section="fonts" type="button">Fonts</button>
         <button class="control-nav" data-section="startup" type="button">Home and startup</button>
         <button class="control-nav" data-section="profiles" type="button">Profiles and private</button>
         <button class="control-nav" data-section="lock" type="button">Browser lock</button>
@@ -138,7 +140,27 @@
             </div>
             <p id="activity-summary" class="section-note"></p>
             <div id="activity-chart" class="activity-chart"></div>
+            <section id="activity-share" class="activity-share" hidden aria-labelledby="activity-share-title">
+              <h2 id="activity-share-title" class="activity-share-title">Share of visits</h2>
+              <div class="activity-share-body">
+                <div class="activity-donut-wrap">
+                  <svg id="activity-donut" class="activity-donut" viewBox="0 0 200 200" role="group"></svg>
+                  <div class="activity-donut-center" aria-hidden="true">
+                    <strong id="activity-donut-total"></strong>
+                    <span id="activity-donut-unit">visits</span>
+                  </div>
+                  <div id="activity-donut-tip" class="activity-donut-tip" role="status" hidden></div>
+                </div>
+                <ul id="activity-legend" class="activity-legend" aria-label="Visits by website"></ul>
+              </div>
+            </section>
           </div>
+        </section>
+        <section id="fonts-section" class="control-section" hidden>
+          <p class="control-eyebrow">SETTINGS</p>
+          <h1>Fonts.</h1>
+          <p class="section-intro">Choose the typeface for Artemis and the websites you visit. Icons, code and maths keep their own faces, so nothing breaks. System leaves every website as its designer intended.</p>
+          <div id="font-choices" class="font-choices" role="radiogroup" aria-label="Font" data-preference="fontFamily"></div>
         </section>
         <section id="history-section" class="control-section library-section" hidden>
           <p class="control-eyebrow">LIBRARY</p>
@@ -837,11 +859,43 @@
               </div>
             </div>
           </div>
-          <div class="about-grid">
-            <div class="about-stat"><span>Engine</span><strong id="about-chromium">—</strong></div>
-            <div class="about-stat"><span>Runtime</span><strong id="about-electron">—</strong></div>
-            <div class="about-stat"><span>macOS</span><strong id="about-os">—</strong></div>
-            <div class="about-stat"><span>Chip</span><strong id="about-chip">—</strong></div>
+          <div class="about-panels">
+            <article class="about-panel">
+              <header>
+                <h2>System &amp; Build</h2>
+                <button class="about-copy" type="button" data-copy="system" aria-label="Copy system and build info">Copy</button>
+              </header>
+              <dl>
+                <div><dt>Version</dt><dd id="about-build-version">—</dd></div>
+                <div><dt>Chromium Version</dt><dd id="about-chromium">—</dd></div>
+                <div><dt>Channel</dt><dd id="about-channel">—</dd></div>
+                <div><dt>Platform / OS</dt><dd id="about-os">—</dd></div>
+                <div class="about-more" hidden><dt>Electron</dt><dd id="about-electron">—</dd></div>
+                <div class="about-more" hidden><dt>Node</dt><dd id="about-node">—</dd></div>
+                <div class="about-more" hidden><dt>V8</dt><dd id="about-v8">—</dd></div>
+              </dl>
+              <button id="about-show-more" class="link-button" type="button">Show more</button>
+            </article>
+            <article class="about-panel">
+              <header>
+                <h2>Update Info</h2>
+                <button class="about-copy" type="button" data-copy="update" aria-label="Copy update info">Copy</button>
+              </header>
+              <dl>
+                <div><dt>Last checked</dt><dd id="about-checked">—</dd></div>
+                <div><dt>User Agent</dt><dd id="about-agent">—</dd></div>
+                <div><dt>Profile Path</dt><dd><span id="about-profile">—</span> <button id="about-profile-open" class="about-folder" type="button" aria-label="Show profile folder">Show</button></dd></div>
+              </dl>
+            </article>
+          </div>
+          <div class="about-help">
+            <h2>Helpful Links</h2>
+            <div class="about-help-links">
+              <button id="report-problem" class="about-help-link" type="button">Report an issue</button>
+              <button id="about-privacy" class="about-help-link" type="button">Privacy &amp; Security</button>
+              <button id="about-help" class="about-help-link" type="button">Help Pages</button>
+              <button id="about-notes" class="about-help-link" type="button">Release Notes</button>
+            </div>
           </div>
           <div class="settings-card">
             <div>
@@ -872,7 +926,6 @@
           <p class="about-legal">Artemis Browser is open source under the MIT License and built on the Chromium project.</p>
           <div class="about-links">
             <button id="replay-onboarding" class="link-button" type="button">Show welcome tour</button>
-            <button id="report-problem" class="link-button" type="button" hidden>Report a problem</button>
           </div>
         </section>
       </main>

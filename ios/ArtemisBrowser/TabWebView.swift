@@ -134,6 +134,7 @@ struct TabWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            BlockerEngine.shared.applyYouTube(on: webView)
             tab.refreshNavigation()
             onNavigate()
             if let url = webView.url, url.scheme == "http" || url.scheme == "https" {

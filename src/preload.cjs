@@ -6,6 +6,13 @@ contextBridge.exposeInMainWorld('artemis', {
   activateTab: (id) => ipcRenderer.send('tabs:activate', id),
   closeTab: (id) => ipcRenderer.send('tabs:close', id),
   navigate: (input) => ipcRenderer.send('tabs:navigate', input),
+  navigateTab: (id, input) => ipcRenderer.send('tabs:navigate-tab', String(id || ''), String(input || '')),
+  focusPane: (id, typing) => ipcRenderer.send('tabs:focus-pane', String(id || ''), typing === true),
+  onSplitAddressFocus: (callback) => {
+    const listener = (_event, id) => callback(id);
+    ipcRenderer.on('split:focus-address', listener);
+    return () => ipcRenderer.removeListener('split:focus-address', listener);
+  },
   back: () => ipcRenderer.send('tabs:back'),
   forward: () => ipcRenderer.send('tabs:forward'),
   reload: () => ipcRenderer.send('tabs:reload'),
@@ -81,7 +88,12 @@ contextBridge.exposeInMainWorld('artemis', {
   importBookmarks: () => ipcRenderer.invoke('bookmarks:import'),
   exportBookmarks: () => ipcRenderer.invoke('bookmarks:export'),
   setPreference: (key, value) => ipcRenderer.invoke('appearance:set-preference', key, value),
-  setSidebarRevealed: (revealed) => ipcRenderer.send('chrome:sidebar-revealed', revealed === true),
+  setSidebarRevealed: (revealed, mode) => ipcRenderer.send('chrome:sidebar-revealed', revealed === true, mode === 'pinned' ? 'pinned' : 'hover'),
+  onSidebarConceal: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('chrome:sidebar-conceal', listener);
+    return () => ipcRenderer.removeListener('chrome:sidebar-conceal', listener);
+  },
   copyPage: () => ipcRenderer.invoke('page:copy'),
   pastePage: () => ipcRenderer.invoke('page:paste'),
   screenshotPage: () => ipcRenderer.invoke('page:screenshot'),
@@ -174,6 +186,8 @@ contextBridge.exposeInMainWorld('artemis', {
   },
   resetZoom: () => ipcRenderer.send('tabs:zoom-reset'),
   getAbout: () => ipcRenderer.invoke('app:about'),
+  copyText: (value) => ipcRenderer.invoke('app:copy-text', value),
+  showProfileFolder: () => ipcRenderer.invoke('app:show-profile'),
   getBlocker: () => ipcRenderer.invoke('blocker:get'),
   onBlockerChanged: (callback) => {
     const listener = (_event, state) => callback(state);

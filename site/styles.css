@@ -187,6 +187,20 @@ h1 { margin: 14px 0 0; font-size: clamp(3.4rem, 6.4vw, 5.8rem); }
 .quiet:hover { color: white; }
 .fine { margin: 14px 0 0; color: var(--faint); font-size: 0.88rem; }
 
+.reel {
+  margin: 0;
+  border-radius: 26px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  box-shadow: 0 40px 90px rgba(0,0,0,0.4);
+  background: #07060c;
+}
+.reel img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .window {
   position: relative;
   overflow: hidden;

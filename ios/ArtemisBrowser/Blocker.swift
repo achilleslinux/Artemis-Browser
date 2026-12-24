@@ -70,9 +70,11 @@ enum BlockerDomains {
 final class BlockerEngine {
     static let shared = BlockerEngine()
     private(set) var ruleList: WKContentRuleList?
+    private(set) var level = "strong"
     private let types = ["image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "ping"]
 
     func rebuild(_ settings: BlockerSettings) async {
+        level = settings.level
         let rules = rules(for: settings)
         guard !rules.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: rules),
@@ -88,10 +90,38 @@ final class BlockerEngine {
         }
     }
 
+    static let youtubeScript = """
+    (() => {
+      if (window.__artemisYouTubeAds) return;
+      window.__artemisYouTubeAds = true;
+      const skip = () => {
+        if (window.__artemisBlockYouTube === false) return;
+        document.querySelectorAll('.ytp-ad-overlay-close-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button').forEach((button) => button.click());
+        const player = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+        const video = player && player.querySelector('video');
+        if (!video) return;
+        video.muted = true;
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          try { video.currentTime = Math.max(0, video.duration - 0.05); } catch (e) {}
+        }
+        try { video.playbackRate = 16; } catch (e) {}
+      };
+      skip();
+      new MutationObserver(skip).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+      setInterval(skip, 300);
+    })();
+    """
+
     func install(on webView: WKWebView) {
         let controller = webView.configuration.userContentController
         controller.removeAllContentRuleLists()
         if let ruleList { controller.add(ruleList) }
+    }
+
+    func applyYouTube(on webView: WKWebView, level: String? = nil) {
+        let current = level ?? self.level
+        let active = current == "strong" || current == "aggressive"
+        webView.evaluateJavaScript("window.__artemisBlockYouTube = \(active ? "true" : "false");", completionHandler: nil)
     }
 
     private func rules(for settings: BlockerSettings) -> [[String: Any]] {
@@ -151,6 +181,24 @@ final class BlockerEngine {
             var trigger: [String: Any] = ["url-filter": ".*"]
             if !unless.isEmpty { trigger["unless-domain"] = unless }
             rules.append(["trigger": trigger, "action": ["type": "css-display-none", "selector": lists.cosmetic]])
+        }
+        if cosmetic && settings.level != "light" {
+            let youtubeAds = [
+                "^https?://([^/]+\\.)?youtube\\.com/pagead",
+                "^https?://([^/]+\\.)?youtube\\.com/ptracking",
+                "^https?://([^/]+\\.)?youtube\\.com/api/stats/ads",
+                "^https?://([^/]+\\.)?youtube\\.com/api/stats/atr",
+                "^https?://([^/]+\\.)?youtube\\.com/pcs/activeview",
+                "^https?://([^/]+\\.)?youtube\\.com/get_midroll_info",
+                "^https?://([^/]+\\.)?youtube\\.com/youtubei/v1/player/ad_break",
+                "^https?://([^/]+\\.)?youtube-nocookie\\.com/pagead",
+                "^https?://([^/]+\\.)?google\\.com/pagead/"
+            ]
+            for filter in youtubeAds {
+                var trigger: [String: Any] = ["url-filter": filter, "resource-type": types]
+                if !unless.isEmpty { trigger["unless-domain"] = unless }
+                rules.append(["trigger": trigger, "action": ["type": "block"]])
+            }
         }
         return rules
     }

@@ -58,6 +58,69 @@ function listedDomains(level) {
   return [];
 }
 
+function isYouTubeHost(host) {
+  return host === 'youtube.com' || host.endsWith('.youtube.com')
+    || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')
+    || host === 'youtu.be';
+}
+
+function isYouTubeAdURL(url) {
+  let parsed;
+  try { parsed = new URL(url); }
+  catch { return false; }
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const path = parsed.pathname;
+  if (isYouTubeHost(host) && (
+    path.startsWith('/pagead') ||
+    path.startsWith('/ptracking') ||
+    path.startsWith('/api/stats/ads') ||
+    path.startsWith('/api/stats/atr') ||
+    path.startsWith('/pcs/activeview') ||
+    path.startsWith('/get_midroll_info') ||
+    path.startsWith('/youtubei/v1/player/ad_break')
+  )) return true;
+  if ((host === 'google.com' || host.endsWith('.google.com')) && path.startsWith('/pagead/')) return true;
+  return false;
+}
+
+const YOUTUBE_AD_SCRIPT = `(() => {
+  if (window.__artemisYouTubeAds) return;
+  window.__artemisYouTubeAds = true;
+  const skip = () => {
+    if (!window.__artemisBlockYouTube) return;
+    const wall = document.querySelector('ytd-enforcement-message-view-model');
+    if (wall) {
+      wall.closest('tp-yt-paper-dialog, ytd-popup-container, .ytd-popup-container')?.remove();
+      wall.remove();
+      document.querySelector('video')?.play?.();
+    }
+    document.querySelectorAll('.ytp-ad-overlay-close-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button').forEach((button) => button.click());
+    const player = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+    const video = (player && player.querySelector('video')) || document.querySelector('video');
+    if (!player || !video) {
+      if (video && video.dataset.artemisAd === '1') {
+        video.playbackRate = 1;
+        video.muted = video.dataset.artemisMuted === '1';
+        delete video.dataset.artemisAd;
+        delete video.dataset.artemisMuted;
+      }
+      return;
+    }
+    if (video.dataset.artemisAd !== '1') {
+      video.dataset.artemisAd = '1';
+      video.dataset.artemisMuted = video.muted ? '1' : '0';
+    }
+    video.muted = true;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      try { video.currentTime = Math.max(0, video.duration - 0.05); } catch {}
+    }
+    try { video.playbackRate = 16; } catch {}
+  };
+  skip();
+  new MutationObserver(skip).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+  setInterval(skip, 300);
+})();`;
+
 function shouldBlock({ url, resourceType, pageURL, level, edits, custom }) {
   if (!level || level === 'off') return false;
   if (resourceType === 'mainFrame') return false;
@@ -68,6 +131,7 @@ function shouldBlock({ url, resourceType, pageURL, level, edits, custom }) {
   const pageSite = siteOf(pageHost);
   const allow = edits?.allow || [];
   if (allow.some((domain) => matches(pageHost, domain) || matches(host, domain) || pageSite === domain)) return false;
+  if (!custom && (level === 'strong' || level === 'aggressive') && isYouTubeAdURL(url)) return true;
   const domains = custom ? custom.domains : listedDomains(level).concat(edits?.block || []);
   if (domains.some((domain) => matches(host, domain))) {
     if (level === 'aggressive') return true;
@@ -156,10 +220,15 @@ class AdBlocker {
       try {
         const custom = this.custom.find((item) => item.id === this.level) || null;
         const edits = custom ? { block: [], allow: [] } : (this.edits[this.level] || { block: [], allow: [] });
+        let pageURL = details.referrer || '';
+        try {
+          const contents = details.webContents;
+          if (contents && !contents.isDestroyed()) pageURL = contents.getURL() || pageURL;
+        } catch {}
         block = shouldBlock({
           url: details.url,
           resourceType: details.resourceType,
-          pageURL: details.referrer || '',
+          pageURL,
           level: custom ? 'custom' : this.level,
           edits,
           custom
@@ -190,9 +259,27 @@ class AdBlocker {
       this.painted.delete(contents);
     }
     const css = this.cosmeticCSS(contents.getURL());
-    if (!css) return;
-    const key = await contents.insertCSS(css).catch(() => '');
-    if (key) this.painted.set(contents, key);
+    if (css) {
+      const key = await contents.insertCSS(css).catch(() => '');
+      if (key) this.painted.set(contents, key);
+    }
+    await this.paintYouTube(contents);
+  }
+
+  youtubeAllowed(pageURL) {
+    const host = hostOf(pageURL);
+    const allow = this.edits[this.level]?.allow || [];
+    return allow.some((domain) => matches(host, domain) || siteOf(host) === domain);
+  }
+
+  async paintYouTube(contents) {
+    if (!contents || contents.isDestroyed()) return;
+    const pageURL = contents.getURL();
+    const host = hostOf(pageURL);
+    const active = (this.level === 'strong' || this.level === 'aggressive') && isYouTubeHost(host) && !this.youtubeAllowed(pageURL);
+    await contents.executeJavaScript(`window.__artemisBlockYouTube = ${active ? 'true' : 'false'};`, true).catch(() => {});
+    if (!active) return;
+    await contents.executeJavaScript(YOUTUBE_AD_SCRIPT, true).catch(() => {});
   }
 
   async setLevel(level) {
@@ -284,4 +371,4 @@ class AdBlocker {
   }
 }
 
-module.exports = { AdBlocker, shouldBlock, normaliseDomain, parseDomains, lists, LEVEL_COPY };
+module.exports = { AdBlocker, shouldBlock, isYouTubeAdURL, normaliseDomain, parseDomains, lists, LEVEL_COPY };

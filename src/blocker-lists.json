@@ -121,5 +121,5 @@
     "static.ads-twitter.com"
   ],
   "aggressiveLabels": ["ads", "ad", "adserver", "adservice", "advertising", "tracker", "tracking", "pixel", "metrics", "telemetry", "beacon", "analytics"],
-  "cosmetic": "iframe[src*=\"doubleclick\"], iframe[src*=\"googlesyndication\"], iframe[src*=\"adnxs\"], iframe[src*=\"taboola\"], iframe[src*=\"outbrain\"], .adsbygoogle, [id^=\"google_ads\"], [id^=\"div-gpt-ad\"], [data-ad-slot], .ad-banner, .advertisement, [aria-label=\"advertisement\"]"
+  "cosmetic": "iframe[src*=\"doubleclick\"], iframe[src*=\"googlesyndication\"], iframe[src*=\"adnxs\"], iframe[src*=\"taboola\"], iframe[src*=\"outbrain\"], .adsbygoogle, [id^=\"google_ads\"], [id^=\"div-gpt-ad\"], [data-ad-slot], .ad-banner, .advertisement, [aria-label=\"advertisement\"], .ytp-ad-overlay-slot, .ytp-ad-overlay-container, .ytp-ad-player-overlay, #player-ads, #masthead-ad, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-statement-banner-renderer, ytd-mealbar-promo-renderer, ytd-enforcement-message-view-model"
 }

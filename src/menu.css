@@ -1,7 +1,7 @@
 /* The window itself supplies the native frosted "menu" material; this layer only adds Liquid Glass edges. */
 :root {
   color-scheme: light dark;
-  font: 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font: 13px var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif);
   --ink: rgba(0, 0, 0, .86);
   --muted: rgba(0, 0, 0, .46);
   --rule: rgba(0, 0, 0, .1);

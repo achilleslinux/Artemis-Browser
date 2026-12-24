@@ -39,6 +39,7 @@ async function applyAppearance(appearance) {
   address.placeholder = `Search ${SEARCH_ENGINE_NAMES[appearance?.searchEngine] || 'Google'} or enter website`;
   document.documentElement.style.setProperty('--glass-opacity', String((appearance?.glassOpacity ?? 14) / 100));
   document.documentElement.dataset.reduceMotion = appearance?.reduceMotion ? 'on' : 'off';
+  window.ArtemisThemes?.applyFont(document.documentElement, appearance?.fontFamily);
   currentTime.hidden = appearance?.showClock === false;
   currentDate.hidden = appearance?.showClock === false;
   shortcutRow.hidden = appearance?.showSpeedDials === false;
