@@ -1,6 +1,6 @@
 {
   "name": "artemis-browser",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Artemis — a focused browser for Mac and iPhone.",
   "main": "src/main.cjs",
   "author": "achilleslinux",
